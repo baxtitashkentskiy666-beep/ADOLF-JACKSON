@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Панель управления продажами — Telegram Sales Bot</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <!-- Экран входа -->
+  <div id="login-screen" class="login-screen hidden">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-badge">🛍</div>
+        <div>
+          <h1>Telegram Sales Bot</h1>
+          <p>Административная панель владельца магазина</p>
+        </div>
+      </div>
+      <form id="login-form" class="form-stack">
+        <div class="field">
+          <label for="login-username">Логин</label>
+          <input type="text" id="login-username" name="username" required autocomplete="username" placeholder="admin" />
+        </div>
+        <div class="field">
+          <label for="login-password">Пароль</label>
+          <input type="password" id="login-password" name="password" required autocomplete="current-password" placeholder="••••••••" />
+        </div>
+        <div id="login-error" class="alert-error hidden"></div>
+        <button type="submit" class="btn btn-primary btn-full">Войти в панель</button>
+      </form>
+      <p class="login-hint">Доступ ограничен. Данные для входа задаются в файле <code>.env</code>.</p>
+    </div>
+  </div>
+
+  <!-- Основная панель -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-badge">🛍</div>
+        <div class="brand-text">
+          <strong id="sidebar-store-name">Мой Магазин</strong>
+          <span>Webhook Sales Bot</span>
+        </div>
+        <button id="close-sidebar-btn" class="icon-btn mobile-only" aria-label="Закрыть меню">✕</button>
+      </div>
+
+      <nav class="sidebar-nav">
+        <button class="nav-item active" data-section="dashboard">
+          <span class="nav-icon">📊</span>
+          <span>Панель управления</span>
+        </button>
+        <button class="nav-item" data-section="orders">
+          <span class="nav-icon">📦</span>
+          <span>Заказы</span>
+        </button>
+        <button class="nav-item" data-section="customers">
+          <span class="nav-icon">👥</span>
+          <span>Клиенты</span>
+        </button>
+        <button class="nav-item" data-section="categories">
+          <span class="nav-icon">🏷</span>
+          <span>Категории</span>
+        </button>
+        <button class="nav-item" data-section="products">
+          <span class="nav-icon">🛒</span>
+          <span>Товары</span>
+        </button>
+        <button class="nav-item" data-section="stats">
+          <span class="nav-icon">📈</span>
+          <span>Статистика продаж</span>
+        </button>
+        <button class="nav-item" data-section="settings">
+          <span class="nav-icon">⚙️</span>
+          <span>Настройки</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-pill" id="server-health-pill">
+          <span class="dot dot-ok"></span>
+          <span>Webhook активен</span>
+        </div>
+        <button id="logout-btn" class="btn btn-ghost btn-full">Выйти</button>
+      </div>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="open-sidebar-btn" class="icon-btn mobile-only" aria-label="Открыть меню">☰</button>
+          <h2 id="page-title">Панель управления</h2>
+        </div>
+        <div class="topbar-actions">
+          <button id="refresh-btn" class="btn btn-secondary">↻ Обновить</button>
+          <button id="new-order-btn" class="btn btn-primary">+ Новый заказ</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- 1. Dashboard -->
+        <section id="section-dashboard" class="page-section active">
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">Общая выручка</div>
+              <div class="kpi-value" id="kpi-revenue">0 сум</div>
+              <div class="kpi-sub" id="kpi-paid-sub">Оплачено: 0 сум</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Количество заказов</div>
+              <div class="kpi-value" id="kpi-orders">0</div>
+              <div class="kpi-sub" id="kpi-today-sub">Сегодня: 0 зак.</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Продано товаров</div>
+              <div class="kpi-value" id="kpi-items">0 шт.</div>
+              <div class="kpi-sub" id="kpi-avg-sub">Средний чек: 0 сум</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Клиенты</div>
+              <div class="kpi-value" id="kpi-customers">0</div>
+              <div class="kpi-sub" id="kpi-month-sub">За месяц: 0 сум</div>
+            </div>
+          </div>
+
+          <div class="dashboard-grid">
+            <div class="card chart-card">
+              <div class="card-header">
+                <h3>График продаж (последние 14 дней)</h3>
+                <span class="badge badge-muted" id="chart-total-label">UZS</span>
+              </div>
+              <div class="chart-wrap">
+                <canvas id="sales-chart"></canvas>
+                <div id="chart-tooltip" class="chart-tooltip hidden"></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Популярные категории</h3>
+              </div>
+              <div id="dashboard-popular-categories" class="progress-list"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Последние покупки</h3>
+              <button class="btn btn-link" data-goto="orders">Все заказы →</button>
+            </div>
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Заказ</th>
+                    <th>Клиент</th>
+                    <th>Товары</th>
+                    <th>Сумма</th>
+                    <th>Оплата</th>
+                    <th>Статус</th>
+                    <th>Дата и время</th>
+                    <th>Telegram</th>
+                  </tr>
+                </thead>
+                <tbody id="dashboard-recent-orders"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. Orders -->
+        <section id="section-orders" class="page-section">
+          <div class="card">
+            <div class="toolbar">
+              <input type="search" id="orders-search" class="input" placeholder="Поиск по № заказа, клиенту или товару..." />
+              <select id="orders-status-filter" class="input">
+                <option value="">Все статусы оплаты</option>
+                <option value="paid">Оплачено</option>
+                <option value="pending">Ожидает оплаты</option>
+                <option value="cancelled">Отменено</option>
+                <option value="refunded">Возврат</option>
+              </select>
+              <select id="orders-category-filter" class="input">
+                <option value="">Все категории</option>
+              </select>
+            </div>
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Заказ</th>
+                    <th>Клиент</th>
+                    <th>Категории</th>
+                    <th>Позиций</th>
+                    <th>Итого</th>
+                    <th>Оплата</th>
+                    <th>Статус</th>
+                    <th>Дата и время</th>
+                    <th>Уведомление</th>
+                  </tr>
+                </thead>
+                <tbody id="orders-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. Customers -->
+        <section id="section-customers" class="page-section">
+          <div class="card">
+            <div class="toolbar">
+              <input type="search" id="customers-search" class="input" placeholder="Поиск по имени, ID или телефону клиента..." />
+            </div>
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID клиента</th>
+                    <th>Имя</th>
+                    <th>Заказов</th>
+                    <th>Товаров</th>
+                    <th>Категории покупок</th>
+                    <th>Общая сумма</th>
+                    <th>Последняя покупка</th>
+                  </tr>
+                </thead>
+                <tbody id="customers-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. Categories -->
+        <section id="section-categories" class="page-section">
+          <div class="card mb-16">
+            <div class="card-header">
+              <h3>Создать новую категорию</h3>
+            </div>
+            <form id="create-category-form" class="inline-form">
+              <input type="text" id="new-category-name" class="input" placeholder="Название категории (например: Электросамокаты)" required />
+              <input type="text" id="new-category-subs" class="input" placeholder="Подкатегории через запятую (необязательно)" />
+              <button type="submit" class="btn btn-primary">Создать категорию</button>
+            </form>
+          </div>
+          <div id="categories-grid" class="categories-grid"></div>
+        </section>
+
+        <!-- 5. Products -->
+        <section id="section-products" class="page-section">
+          <div class="card mb-16">
+            <div class="card-header">
+              <h3>Добавить товар в каталог</h3>
+            </div>
+            <form id="create-product-form" class="inline-form wrap-form">
+              <input type="text" id="prod-name" class="input" placeholder="Название товара" required />
+              <select id="prod-category" class="input" required></select>
+              <input type="text" id="prod-subcategory" class="input" placeholder="Подкатегория" />
+              <input type="number" id="prod-price" class="input" placeholder="Цена (UZS)" min="0" required />
+              <button type="submit" class="btn btn-primary">Сохранить товар</button>
+            </form>
+          </div>
+          <div class="card">
+            <div class="toolbar">
+              <input type="search" id="products-search" class="input" placeholder="Поиск товара..." />
+              <select id="products-category-filter" class="input">
+                <option value="">Все категории</option>
+              </select>
+            </div>
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Товар</th>
+                    <th>Категория</th>
+                    <th>Подкатегория</th>
+                    <th>Цена</th>
+                    <th>Продано</th>
+                    <th>Выручка</th>
+                  </tr>
+                </thead>
+                <tbody id="products-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 6. Sales Statistics -->
+        <section id="section-stats" class="page-section">
+          <div class="kpi-grid mb-16">
+            <div class="kpi-card">
+              <div class="kpi-label">За сегодня</div>
+              <div class="kpi-value" id="stat-today-rev">0 сум</div>
+              <div class="kpi-sub" id="stat-today-ord">0 заказов</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">За неделю (7 дней)</div>
+              <div class="kpi-value" id="stat-week-rev">0 сум</div>
+              <div class="kpi-sub" id="stat-week-ord">0 заказов</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">За месяц</div>
+              <div class="kpi-value" id="stat-month-rev">0 сум</div>
+              <div class="kpi-sub" id="stat-month-ord">0 заказов</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">За всё время</div>
+              <div class="kpi-value" id="stat-all-rev">0 сум</div>
+              <div class="kpi-sub" id="stat-all-ord">0 заказов</div>
+            </div>
+          </div>
+
+          <div class="dashboard-grid">
+            <div class="card">
+              <div class="card-header"><h3>Продажи по категориям</h3></div>
+              <div class="table-responsive">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Категория</th>
+                      <th>Заказов</th>
+                      <th>Товаров</th>
+                      <th>Выручка</th>
+                    </tr>
+                  </thead>
+                  <tbody id="stats-categories-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><h3>Самые продаваемые товары</h3></div>
+              <div class="table-responsive">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Товар</th>
+                      <th>Категория</th>
+                      <th>Продано</th>
+                      <th>Выручка</th>
+                    </tr>
+                  </thead>
+                  <tbody id="stats-top-products-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><h3>Способы оплаты</h3></div>
+            <div id="stats-payment-methods" class="payment-grid"></div>
+          </div>
+        </section>
+
+        <!-- 7. Settings -->
+        <section id="section-settings" class="page-section">
+          <div class="dashboard-grid">
+            <div class="card">
+              <div class="card-header"><h3>Настройки магазина</h3></div>
+              <form id="settings-form" class="form-stack">
+                <div class="field">
+                  <label for="set-store-name">Название магазина</label>
+                  <input type="text" id="set-store-name" class="input" required />
+                </div>
+                <div class="field">
+                  <label for="set-timezone">Часовой пояс (для даты и времени в Telegram)</label>
+                  <input type="text" id="set-timezone" class="input" placeholder="Asia/Tashkent" required />
+                </div>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="set-notifications" />
+                  <span>Отправлять уведомления о новых заказах в Telegram</span>
+                </label>
+                <button type="submit" class="btn btn-primary">Сохранить настройки</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><h3>Безопасность и статус .env</h3></div>
+              <div id="security-status-list" class="status-list"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Настройка HTTPS Webhook Telegram</h3>
+              <button id="check-webhook-btn" class="btn btn-secondary">Проверить статус</button>
+            </div>
+            <form id="webhook-register-form" class="inline-form mb-16">
+              <input type="url" id="webhook-url-input" class="input" placeholder="https://your-domain.com/webhook/telegram" required />
+              <button type="submit" class="btn btn-primary">Установить Webhook</button>
+            </form>
+            <div id="webhook-info-box" class="code-box">Нажмите «Проверить статус» для просмотра информации от Telegram API.</div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Модальное окно деталей заказа -->
+  <div id="order-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="order-modal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="order-modal-title">Детали заказа</h3>
+        <button class="icon-btn" data-close-modal="order-modal">✕</button>
+      </div>
+      <div id="order-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Модальное окно истории клиента -->
+  <div id="customer-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="customer-modal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3 id="customer-modal-title">История клиента</h3>
+        <button class="icon-btn" data-close-modal="customer-modal">✕</button>
+      </div>
+      <div id="customer-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Модальное окно создания заказа -->
+  <div id="new-order-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="new-order-modal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3>Создать новый заказ</h3>
+        <button class="icon-btn" data-close-modal="new-order-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="new-order-form" class="form-stack">
+          <div class="grid-3">
+            <div class="field">
+              <label>ID клиента *</label>
+              <input type="text" id="ord-customer-id" class="input" required placeholder="123456789" />
+            </div>
+            <div class="field">
+              <label>Имя клиента *</label>
+              <input type="text" id="ord-customer-name" class="input" required placeholder="Ali" />
+            </div>
+            <div class="field">
+              <label>Номер заказа (авто если пусто)</label>
+              <input type="text" id="ord-number" class="input" placeholder="10025" />
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label>Способ оплаты</label>
+              <select id="ord-payment-method" class="input">
+                <option value="Click">Click</option>
+                <option value="Payme">Payme</option>
+                <option value="Uzum">Uzum</option>
+                <option value="Наличные">Наличные</option>
+                <option value="Перевод">Перевод</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Статус оплаты</label>
+              <select id="ord-payment-status" class="input">
+                <option value="Оплачено">Оплачено</option>
+                <option value="Ожидает оплаты">Ожидает оплаты</option>
+                <option value="Отменено">Отменено</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="items-editor-head">
+            <strong>Товары в заказе</strong>
+            <button type="button" id="add-order-item-btn" class="btn btn-secondary btn-sm">+ Добавить товар</button>
+          </div>
+          <div id="order-items-container" class="form-stack"></div>
+
+          <div id="new-order-error" class="alert-error hidden"></div>
+          <div class="modal-footer-actions">
+            <button type="button" class="btn btn-secondary" data-close-modal="new-order-modal">Отмена</button>
+            <button type="submit" class="btn btn-primary">Оформить заказ и отправить уведомление</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

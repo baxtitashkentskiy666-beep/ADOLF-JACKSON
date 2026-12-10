@@ -1,0 +1,32 @@
+{
+  "name": "telegram-sales-bot",
+  "version": "1.0.0",
+  "description": "Telegram Sales Notification Bot (Webhook) с SQLite и административной панелью",
+  "main": "src/server.js",
+  "engines": {
+    "node": "20.x"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "seed": "node scripts/seedTestOrders.js",
+    "set-webhook": "node scripts/setWebhook.js",
+    "gen-cert": "node scripts/generateCert.js",
+    "test": "node --test tests/app.test.js"
+  },
+  "keywords": [
+    "telegram",
+    "bot",
+    "webhook",
+    "express",
+    "sqlite",
+    "sales",
+    "notifications"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "better-sqlite3": "^11.7.0",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2"
+  }
+}
