@@ -1,8 +1,10 @@
 node_modules/
-.env
+build/
+dist/
 data/
-certs/
-*.db
-*.db-shm
-*.db-wal
+coverage/
+package-lock.json
+.DS_Store
 *.log
+.env*
+!.env.example

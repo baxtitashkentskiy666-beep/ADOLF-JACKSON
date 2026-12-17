@@ -1,0 +1,654 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-body: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Default (Обычный) light tokens */
+    --brand: #0064D2;
+    --brand-hover: #0050AA;
+    --brand-solid: #0064D2;
+    --brand-solid-hover: #0050AA;
+    --brand-soft: #EFF5FC;
+    --hero-bg: #EFF5FC;
+
+    /* Coordinated surface palette */
+    --season-page-bg: #FFFFFF;
+    --season-header-bg: rgba(255, 255, 255, 0.92);
+    --season-header-solid: #FFFFFF;
+    --season-header-border: #E2E8F0;
+    --season-card-bg: #FFFFFF;
+    --season-card-border: #E2E8F0;
+    --season-footer-bg: rgba(248, 250, 252, 0.85);
+
+    /* Smart header sticky offset tokens */
+    --sticky-top: 6rem;
+    --toast-top: 5rem;
+    --welcome-toast-top: 9.5rem;
+
+    /* Unified stacking scale */
+    --z-content: 0;
+    --z-season-front: 30;
+    --z-header: 40;
+    --z-backdrop: 50;
+    --z-overlay: 60;
+    --z-popover: 70;
+    --z-toast: 80;
+    --z-splash: 90;
+  }
+
+  html.header-hidden {
+    --sticky-top: 1.5rem;
+    --toast-top: 1rem;
+    --welcome-toast-top: 5.5rem;
+    scroll-padding-top: 1.5rem;
+  }
+
+  html.dark {
+    --brand: #60A5FA;
+    --brand-hover: #93C5FD;
+    --brand-solid: #1D4ED8;
+    --brand-solid-hover: #1E40AF;
+    --brand-soft: rgba(59, 130, 246, 0.16);
+    --hero-bg: #111C33;
+
+    --season-page-bg: #0B1120;
+    --season-header-bg: rgba(15, 23, 42, 0.88);
+    --season-header-solid: #0F172A;
+    --season-header-border: #1E293B;
+    --season-card-bg: #111827;
+    --season-card-border: #1E293B;
+    --season-footer-bg: #0F172A;
+  }
+
+  /* WINTER: Frosty blue gradient, matte frosted header & cool surfaces */
+  html[data-site-style="winter"] {
+    --brand: #0369A1;
+    --brand-hover: #075985;
+    --brand-solid: #0369A1;
+    --brand-solid-hover: #075985;
+    --brand-soft: #E0F2FE;
+    --hero-bg: #E7F3FE;
+
+    --season-page-bg: linear-gradient(180deg, #EEF6FF 0%, #F7FBFF 48%, #E6F1FC 100%);
+    --season-header-bg: rgba(241, 248, 255, 0.78);
+    --season-header-solid: rgba(241, 248, 255, 0.9);
+    --season-header-border: #C7E0F8;
+    --season-card-bg: #FFFFFF;
+    --season-card-border: #CDE3F8;
+    --season-footer-bg: linear-gradient(180deg, #E8F3FC 0%, #DCECF9 100%);
+
+    /* Account for hanging festive garland below header */
+    --sticky-top: 8.5rem;
+    --toast-top: 7.5rem;
+    --welcome-toast-top: 12rem;
+    scroll-padding-top: 8.5rem;
+  }
+
+  html[data-site-style="winter"] main {
+    padding-top: 2.75rem;
+  }
+
+  @media (min-width: 640px) {
+    html[data-site-style="winter"] main {
+      padding-top: 3rem;
+    }
+  }
+
+  html.dark[data-site-style="winter"] {
+    --brand: #38BDF8;
+    --brand-hover: #7DD3FC;
+    --brand-solid: #0369A1;
+    --brand-solid-hover: #075985;
+    --brand-soft: rgba(56, 189, 248, 0.16);
+    --hero-bg: #0E233A;
+
+    --season-page-bg: linear-gradient(180deg, #081320 0%, #0C1B2E 52%, #091524 100%);
+    --season-header-bg: rgba(11, 25, 42, 0.78);
+    --season-header-solid: rgba(11, 25, 42, 0.92);
+    --season-header-border: #1D3B5E;
+    --season-card-bg: #102237;
+    --season-card-border: #1E3A5F;
+    --season-footer-bg: linear-gradient(180deg, #0B1B2D 0%, #091625 100%);
+  }
+
+  /* HALLOWEEN: Dark twilight canvas, warm amber accents >= 4.5:1 contrast */
+  html[data-site-style="halloween"],
+  html.dark[data-site-style="halloween"] {
+    --brand: #FB923C;
+    --brand-hover: #FDBA74;
+    --brand-solid: #C2410C;
+    --brand-solid-hover: #9A3412;
+    --brand-soft: rgba(249, 115, 22, 0.16);
+    --hero-bg: #20142C;
+
+    --season-page-bg: linear-gradient(180deg, #100B16 0%, #16101E 52%, #110C18 100%);
+    --season-header-bg: rgba(18, 12, 26, 0.86);
+    --season-header-solid: #140E1D;
+    --season-header-border: #312344;
+    --season-card-bg: #1B1426;
+    --season-card-border: #332447;
+    --season-footer-bg: #120D1B;
+  }
+
+  /* SUMMER: Warm sunlit light surfaces with coastal teal accents */
+  html[data-site-style="summer"] {
+    --brand: #0F766E;
+    --brand-hover: #115E59;
+    --brand-solid: #0F766E;
+    --brand-solid-hover: #115E59;
+    --brand-soft: #CCFBF1;
+    --hero-bg: #FEF6E2;
+
+    --season-page-bg: linear-gradient(180deg, #FFFDF7 0%, #FFFBF0 48%, #F4FBF9 100%);
+    --season-header-bg: rgba(255, 252, 244, 0.88);
+    --season-header-solid: #FFFDF7;
+    --season-header-border: #EAE0CA;
+    --season-card-bg: #FFFFFF;
+    --season-card-border: #EAE0CA;
+    --season-footer-bg: linear-gradient(180deg, #FAF3E3 0%, #F4ECDA 100%);
+  }
+
+  html.dark[data-site-style="summer"] {
+    --brand: #2DD4BF;
+    --brand-hover: #5EEAD4;
+    --brand-solid: #0F766E;
+    --brand-solid-hover: #115E59;
+    --brand-soft: rgba(45, 212, 191, 0.16);
+    --hero-bg: #0D292E;
+
+    --season-page-bg: linear-gradient(180deg, #091B1E 0%, #0D2327 55%, #091B1E 100%);
+    --season-header-bg: rgba(11, 29, 33, 0.86);
+    --season-header-solid: #0C1F23;
+    --season-header-border: #1D4148;
+    --season-card-bg: #112A2F;
+    --season-card-border: #1F454D;
+    --season-footer-bg: #0A1E22;
+  }
+
+  /* SPRING: Soft pink-blush canvas and sakura accents */
+  html[data-site-style="spring"] {
+    --brand: #BE185D;
+    --brand-hover: #9D174D;
+    --brand-solid: #BE185D;
+    --brand-solid-hover: #9D174D;
+    --brand-soft: #FCE7F3;
+    --hero-bg: #FDF0F6;
+
+    --season-page-bg: linear-gradient(180deg, #FFF9FB 0%, #FDF2F7 55%, #FFF6FA 100%);
+    --season-header-bg: rgba(255, 249, 252, 0.88);
+    --season-header-solid: #FFF9FB;
+    --season-header-border: #F5D5E4;
+    --season-card-bg: #FFFFFF;
+    --season-card-border: #F5D5E4;
+    --season-footer-bg: linear-gradient(180deg, #FCEBF3 0%, #F9E1EC 100%);
+  }
+
+  html.dark[data-site-style="spring"] {
+    --brand: #F472B6;
+    --brand-hover: #F9A8D4;
+    --brand-solid: #BE185D;
+    --brand-solid-hover: #9D174D;
+    --brand-soft: rgba(244, 114, 182, 0.16);
+    --hero-bg: #2A162F;
+
+    --season-page-bg: linear-gradient(180deg, #190E1D 0%, #221327 55%, #1A0E1E 100%);
+    --season-header-bg: rgba(28, 15, 32, 0.86);
+    --season-header-solid: #1E1022;
+    --season-header-border: #44284C;
+    --season-card-bg: #26162B;
+    --season-card-border: #46294F;
+    --season-footer-bg: #1B0F1F;
+  }
+
+  html {
+    font-family: var(--font-body);
+    scroll-behavior: smooth;
+    scroll-padding-top: 5.5rem;
+    overflow-x: clip;
+  }
+
+  body {
+    overflow-x: clip;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  html.header-hidden,
+  html[data-site-style].header-hidden,
+  html.dark[data-site-style].header-hidden {
+    --sticky-top: 1.5rem;
+    --toast-top: 1rem;
+    --welcome-toast-top: 5.5rem;
+    scroll-padding-top: 1.5rem;
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@layer components {
+  /* Smooth 0.4s color transitions on seasonal surfaces */
+  .season-page-bg {
+    background: var(--season-page-bg);
+    transition: background-color 0.4s ease, color 0.4s ease;
+  }
+
+  .season-header {
+    background-color: var(--season-header-solid);
+    border-color: var(--season-header-border);
+    transition: background-color 0.4s ease, border-color 0.4s ease, box-shadow 0.25s ease;
+  }
+
+  .season-header-scrolled {
+    background-color: var(--season-header-bg);
+    border-color: var(--season-header-border);
+    backdrop-filter: blur(14px);
+    transition: background-color 0.4s ease, border-color 0.4s ease, box-shadow 0.25s ease;
+  }
+
+  html[data-site-style="winter"] .season-header,
+  html[data-site-style="winter"] .season-header-scrolled {
+    background-color: var(--season-header-bg);
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+  }
+
+  .season-card {
+    background-color: var(--season-card-bg);
+    border-color: var(--season-card-border);
+    transition: background-color 0.4s ease, border-color 0.4s ease, box-shadow 0.2s ease;
+  }
+
+  .season-footer {
+    background: var(--season-footer-bg);
+    border-color: var(--season-header-border);
+    transition: background-color 0.4s ease, border-color 0.4s ease;
+  }
+
+  /* Uneven organic snow cap on top edge of cards in Winter mode */
+  html[data-site-style="winter"] .season-card {
+    position: relative;
+  }
+
+  html[data-site-style="winter"] .season-card::before {
+    content: '';
+    position: absolute;
+    top: -1px;
+    left: 0;
+    right: 0;
+    height: 12px;
+    pointer-events: none;
+    z-index: 2;
+    border-top-left-radius: inherit;
+    border-top-right-radius: inherit;
+    background-repeat: no-repeat;
+    background-size: 100% 100%;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 14' preserveAspectRatio='none'%3E%3Cpath d='M0 0 L360 0 L360 6 C330 11 300 4 268 8 C236 13 204 5 170 9 C136 13 102 4 68 8 C38 12 18 5 0 8 Z' fill='%23FFFFFF'/%3E%3Cpath d='M0 8 C18 5 38 12 68 8 C102 4 136 13 170 9 C204 5 236 13 268 8 C300 4 330 11 360 6' fill='none' stroke='%237DD3FC' stroke-opacity='0.75' stroke-width='1.5'/%3E%3C/svg%3E");
+    filter: drop-shadow(0 2px 4px rgba(3, 105, 161, 0.14));
+  }
+
+  html.dark[data-site-style="winter"] .season-card::before {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 14' preserveAspectRatio='none'%3E%3Cpath d='M0 0 L360 0 L360 6 C330 11 300 4 268 8 C236 13 204 5 170 9 C136 13 102 4 68 8 C38 12 18 5 0 8 Z' fill='%23E0F2FE' fill-opacity='0.88'/%3E%3Cpath d='M0 8 C18 5 38 12 68 8 C102 4 136 13 170 9 C204 5 236 13 268 8 C300 4 330 11 360 6' fill='none' stroke='%2338BDF8' stroke-opacity='0.65' stroke-width='1.4'/%3E%3C/svg%3E");
+    filter: drop-shadow(0 2px 5px rgba(56, 189, 248, 0.2));
+  }
+
+  html[data-site-style="winter"] .product-card-winter::before {
+    display: none;
+  }
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalPop {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes storefrontCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeIn 180ms ease-out both;
+}
+
+.animate-modal-pop {
+  animation: modalPop 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-storefront-in {
+  animation: storefrontCardIn 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes successCirclePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.45);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes successRingPulse {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.9);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.45);
+  }
+}
+
+.animate-success-pop {
+  animation: successCirclePop 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-success-ring {
+  animation: successRingPulse 1200ms cubic-bezier(0.22, 1, 0.36, 1) 180ms 2 both;
+}
+
+/* Winter header garland bulbs */
+@keyframes bulbTwinkle {
+  0%, 100% {
+    opacity: 0.62;
+    transform: scale(0.95);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  72% {
+    opacity: 0.78;
+    transform: scale(0.99);
+  }
+}
+
+.winter-garland-bulb {
+  animation-name: bulbTwinkle;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: opacity, transform;
+}
+
+/* Halloween: slow horizontal fog drift, candle flicker & pendulum spider */
+@keyframes fogDriftA {
+  0%, 100% {
+    transform: translate3d(-4%, 0, 0);
+  }
+  50% {
+    transform: translate3d(4%, -1.5%, 0);
+  }
+}
+
+@keyframes fogDriftB {
+  0%, 100% {
+    transform: translate3d(5%, 0, 0);
+  }
+  50% {
+    transform: translate3d(-5%, 1.5%, 0);
+  }
+}
+
+.halloween-fog-a {
+  animation: fogDriftA 34s ease-in-out infinite;
+  will-change: transform;
+}
+
+.halloween-fog-b {
+  animation: fogDriftB 46s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes candleFlicker {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  14% {
+    opacity: 0.62;
+    transform: scale(1.03);
+  }
+  28% {
+    opacity: 0.38;
+    transform: scale(0.98);
+  }
+  47% {
+    opacity: 0.68;
+    transform: scale(1.04);
+  }
+  66% {
+    opacity: 0.42;
+    transform: scale(0.99);
+  }
+  83% {
+    opacity: 0.58;
+    transform: scale(1.02);
+  }
+}
+
+.halloween-candle-glow {
+  animation: candleFlicker 5.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes spiderPendulum {
+  0%, 100% {
+    transform: rotate(-5.5deg);
+  }
+  50% {
+    transform: rotate(5.5deg);
+  }
+}
+
+.halloween-spider-pendulum {
+  transform-origin: top center;
+  animation: spiderPendulum 4.6s ease-in-out infinite;
+  will-change: transform;
+}
+
+/* Summer: breathing sunlight, 120s slow conic rays & soft bokeh float */
+@keyframes sunBreathe {
+  0%, 100% {
+    opacity: 0.52;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.78;
+    transform: scale(1.08);
+  }
+}
+
+.summer-sun-breathe {
+  animation: sunBreathe 9s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes sunRaysSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.summer-sun-rays {
+  animation: sunRaysSpin 120s linear infinite;
+  will-change: transform;
+}
+
+@keyframes bokehFloatA {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(26px, -22px, 0) scale(1.08);
+  }
+}
+
+@keyframes bokehFloatB {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1.04);
+  }
+  50% {
+    transform: translate3d(-24px, -18px, 0) scale(0.96);
+  }
+}
+
+.summer-bokeh-a {
+  animation: bokehFloatA 24s ease-in-out infinite;
+  will-change: transform;
+}
+
+.summer-bokeh-b {
+  animation: bokehFloatB 30s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes shimmerSweep {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.shimmer-sweep {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.55) 50%,
+    transparent 100%
+  );
+  animation: shimmerSweep 1.35s ease-in-out infinite;
+  will-change: transform;
+}
+
+html.dark .shimmer-sweep {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 50%,
+    transparent 100%
+  );
+}
+
+@keyframes heroCtaPulse {
+  0%, 72%, 100% {
+    box-shadow: 0 2px 10px -2px color-mix(in srgb, var(--brand) 28%, transparent);
+  }
+  86% {
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--brand) 18%, transparent), 0 8px 22px -2px color-mix(in srgb, var(--brand) 42%, transparent);
+  }
+}
+
+.hero-cta-pulse {
+  animation: heroCtaPulse 4s ease-in-out infinite;
+}
+
+/* Keyboard focus-visible ring transition (#136) */
+a,
+button,
+input,
+select,
+textarea,
+[tabindex]:not([tabindex="-1"]) {
+  transition-property: color, background-color, border-color, box-shadow, opacity, transform;
+}
+
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--brand) 78%, transparent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 18%, transparent);
+  transition: box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1), outline-offset 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.card-stretched-link:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.card-focus-shell:has(.card-stretched-link:focus-visible) {
+  outline: 2.5px solid color-mix(in srgb, var(--brand) 88%, transparent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 22%, transparent);
+}
+
+/* Text link left-to-right growing underline (#79, #134) */
+.link-underline-grow {
+  position: relative;
+}
+
+.link-underline-grow::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 1.5px;
+  background-color: currentColor;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) {
+  .link-underline-grow:hover::after {
+    transform: scaleX(1);
+  }
+}
+
+.link-underline-grow:focus-visible::after {
+  transform: scaleX(1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

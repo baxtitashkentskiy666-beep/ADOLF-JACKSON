@@ -1,9 +1,0 @@
-node_modules/
-.env
-data/
-certs/
-*.db
-*.db-shm
-*.db-wal
-*.log
-.git/

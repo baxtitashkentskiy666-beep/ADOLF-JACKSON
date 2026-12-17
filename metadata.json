@@ -1,0 +1,8 @@
+{
+  "name": "MyBazar",
+  "description": "Многостраничный интернет-магазин и маркетплейс MyBazar на русском языке с ценами в сумах.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
