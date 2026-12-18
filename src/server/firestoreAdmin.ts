@@ -552,6 +552,15 @@ export async function getProductPrimaryPhoto(
   return null;
 }
 
+export function findSellerUidInSnapshots(productId: string): string {
+  for (const [sellerUid, list] of memorySellerListings.entries()) {
+    if (list.some((p) => p.id === productId)) {
+      return sellerUid;
+    }
+  }
+  return '';
+}
+
 export async function saveSellerListingsSnapshot(
   sellerUid: string,
   products: FirestoreProduct[],
@@ -1145,9 +1154,25 @@ export async function findOrderByNumber(
   orderNumber: string,
   uid: string,
   userToken?: string,
+  orderId?: string,
 ): Promise<{status: number; order?: FirestoreOrder}> {
   // Prefer admin token when service account is configured; otherwise fall back to caller's Firebase ID token
   const token = (await getAdminAccessToken()) || userToken || null;
+
+  if (orderId) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const byId = await getFirestoreDoc(`orders/${encodeURIComponent(orderId)}`, token);
+      if (byId.status === 200 && byId.data) {
+        const mapped = mapOrderDoc(byId.id, byId.data);
+        if (!orderNumber || mapped.orderNumber === orderNumber) {
+          return {status: 200, order: mapped};
+        }
+      }
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    }
+  }
 
   const direct = await getFirestoreDoc(`orders/${encodeURIComponent(orderNumber)}`, token);
   if (direct.status === 200 && direct.data) {
@@ -1197,6 +1222,18 @@ export async function findOrderByNumber(
   }
 
   return {status: 404};
+}
+
+export async function listRecentOrdersForMonitor(limitCount = 15): Promise<FirestoreOrder[]> {
+  if (!hasServiceAccount()) {
+    return [];
+  }
+  const rows = await runFirestoreQuery({
+    from: [{collectionId: 'orders'}],
+    orderBy: [{field: {fieldPath: 'createdAt'}, direction: 'DESCENDING'}],
+    limit: limitCount,
+  });
+  return rows.map((r) => mapOrderDoc(r.id, r.data));
 }
 
 export async function createOrderFromTelegramCart(params: {

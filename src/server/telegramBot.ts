@@ -9,6 +9,7 @@ import {
   createBotAuthToken,
   createOrderFromTelegramCart,
   consumeWebLinkTokenOrCode,
+  findSellerUidInSnapshots,
   getProductById,
   getProductPrimaryPhoto,
   getTelegramLinkByChatId,
@@ -203,6 +204,13 @@ function listingStatusBadge(p: FirestoreProduct): {icon: string; label: string} 
   return {icon: '🟡', label: 'На модерации'};
 }
 
+function buildDirectChatId(uidA: string, uidB: string): string {
+  const cleanA = uidA.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+  const cleanB = uidB.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+  const [first, second] = [cleanA, cleanB].sort();
+  return `${first}__${second}`.slice(0, 128);
+}
+
 function buildMainMenuKeyboard(linked: TelegramLinkRecord | null): InlineKeyboard {
   const kb = new InlineKeyboard()
     .text('🛍 Каталог', 'cat:menu')
@@ -344,6 +352,7 @@ async function showAuthMenu(ctx: Context, chatId: string): Promise<void> {
       '',
       `👤 Профиль: <b>${escapeHtml(link.displayName || 'Пользователь MyBazar')}</b>`,
       `🆔 UID: <code>${escapeHtml(link.uid)}</code>`,
+      '🔔 <b>Уведомления о покупках ваших товаров, чатах и модерации: ВКЛЮЧЕНЫ</b>',
     ].join('\n');
 
     await safeEditOrReply(ctx, text, {parse_mode: 'HTML', reply_markup: kb});
@@ -1605,11 +1614,18 @@ export class MyBazarTelegramService {
   async sendOrderNotifications(
     order: FirestoreOrder,
     sellerUidByProductId?: Map<string, string>,
-  ): Promise<void> {
-    if (!this.bot) return;
-    if (!trackEventKey(`order:${order.orderNumber}`)) {
-      return;
+    lookupToken?: string,
+  ): Promise<{buyerNotified: boolean; sellersNotified: number; sellersWithoutLink: string[]}> {
+    if (!this.bot) {
+      return {buyerNotified: false, sellersNotified: 0, sellersWithoutLink: []};
     }
+    if (!trackEventKey(`order:${order.orderNumber}`)) {
+      return {buyerNotified: false, sellersNotified: 0, sellersWithoutLink: []};
+    }
+
+    let buyerNotified = false;
+    let sellersNotified = 0;
+    const sellersWithoutLink: string[] = [];
 
     // 1. Notify buyer about order & status
     if (order.buyerUid) {
@@ -1632,6 +1648,9 @@ export class MyBazarTelegramService {
             reply_markup: kb,
             link_preview_options: {is_disabled: true},
           })
+          .then(() => {
+            buyerNotified = true;
+          })
           .catch((err) => console.error('Telegram buyer push error:', sanitizeLogText(err)));
       }
     }
@@ -1645,8 +1664,8 @@ export class MyBazarTelegramService {
     for (const item of order.items) {
       let sellerUid = sellerUidByProductId?.get(item.productId) || '';
       if (!sellerUid && item.productId) {
-        const prod = await getProductById(item.productId).catch(() => null);
-        sellerUid = prod?.sellerUid || '';
+        const prod = await getProductById(item.productId, lookupToken).catch(() => null);
+        sellerUid = prod?.sellerUid || findSellerUidInSnapshots(item.productId) || '';
       }
       if (!sellerUid) continue;
       const list = itemsBySeller.get(sellerUid) || [];
@@ -1656,18 +1675,27 @@ export class MyBazarTelegramService {
 
     for (const [sellerUid, sellerItems] of itemsBySeller.entries()) {
       const sellerLink = await getTelegramLinkByUid(sellerUid);
-      if (!sellerLink) continue;
+      if (!sellerLink) {
+        sellersWithoutLink.push(sellerUid);
+        continue;
+      }
 
       const sellerTotal = sellerItems.reduce((s, it) => s + it.lineTotal, 0);
       const paymentLabel =
         order.paymentMethod === 'card' ? 'Банковская карта' : 'Наличные при получении';
 
       const kb = new InlineKeyboard();
-      addUrlButton(kb, '💬 Открыть чат с покупателем', '/chat');
+      const chatId = order.buyerUid ? buildDirectChatId(order.buyerUid, sellerUid) : '';
+      if (chatId) {
+        kb.text('💬 Ответить покупателю', encodeCallbackId('cr', chatId));
+        addUrlButton(kb, '🌐 Чат на сайте', `/chat?chatId=${encodeURIComponent(chatId)}`);
+      } else {
+        addUrlButton(kb, '💬 Открыть чат с покупателем', '/chat');
+      }
       kb.row().text('📦 Мои объявления', 'mylist:0').text('🏠 Главное меню', 'menu:home');
 
       const sellerText = [
-        '🛍 <b>Новый заказ из корзины!</b>',
+        '🛍 <b>У вас купили товар! Новый заказ</b>',
         '',
         `📦 Заказ: <code>${escapeHtml(order.orderNumber)}</code>`,
         `👤 Покупатель: ${escapeHtml(order.fullName)}`,
@@ -1675,7 +1703,7 @@ export class MyBazarTelegramService {
         `📍 Город/адрес: ${escapeHtml(order.city)}, ${escapeHtml(order.address)}`,
         `💳 Оплата: ${paymentLabel}`,
         '',
-        '<b>Ваши товары в заказе:</b>',
+        '<b>Купленные товары:</b>',
         ...sellerItems.map(
           (it, idx) => `${idx + 1}. ${escapeHtml(it.title)} × ${it.quantity} — ${formatUzs(it.lineTotal)}`,
         ),
@@ -1689,8 +1717,13 @@ export class MyBazarTelegramService {
           reply_markup: kb,
           link_preview_options: {is_disabled: true},
         })
+        .then(() => {
+          sellersNotified += 1;
+        })
         .catch((err) => console.error('Telegram seller push error:', sanitizeLogText(err)));
     }
+
+    return {buyerNotified, sellersNotified, sellersWithoutLink};
   }
 
   async sendOrderStatusNotification(params: {

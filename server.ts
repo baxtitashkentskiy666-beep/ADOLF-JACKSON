@@ -11,8 +11,10 @@ import {
   getTelegramLinkByUid,
   getUserCart,
   getUserFavoriteProductIds,
+  hasServiceAccount,
   isCallerAdmin,
   isProductAvailableForSale,
+  listRecentOrdersForMonitor,
   removeTelegramLinkByUid,
   saveSellerListingsSnapshot,
   saveTelegramLink,
@@ -483,12 +485,15 @@ async function startServer() {
 
     const orderNumber =
       typeof req.body?.orderNumber === 'string' ? req.body.orderNumber.trim() : '';
+    const rawOrderId =
+      typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
+    const orderId = /^[a-zA-Z0-9_-]{1,128}$/.test(rawOrderId) ? rawOrderId : undefined;
     if (!orderNumber || orderNumber.length > 32) {
       return res.status(400).json({error: 'Invalid orderNumber'});
     }
 
     try {
-      const result = await findOrderByNumber(orderNumber, auth.user.uid, auth.idToken);
+      const result = await findOrderByNumber(orderNumber, auth.user.uid, auth.idToken, orderId);
       if (result.status !== 200 || !result.order) {
         return res.status(404).json({error: 'Order not found'});
       }
@@ -500,8 +505,15 @@ async function startServer() {
         }
       }
 
-      await telegram.sendOrderNotifications(result.order);
-      return res.json({ok: true, notified: true});
+      const report = await telegram.sendOrderNotifications(result.order, undefined, auth.idToken);
+      console.log(
+        `Order notification processed (${result.order.orderNumber}): buyerNotified=${report.buyerNotified}, sellersNotified=${report.sellersNotified}, unlinkedSellers=${report.sellersWithoutLink.length}`,
+      );
+      return res.json({
+        ok: true,
+        notified: report.buyerNotified || report.sellersNotified > 0,
+        sellersNotified: report.sellersNotified,
+      });
     } catch (err) {
       console.error('Order event error:', sanitizeLogText(err));
       return res.json({ok: true, notified: false});
@@ -540,6 +552,25 @@ async function startServer() {
     console.log(`MyBazar server running on http://0.0.0.0:${PORT}`);
     void telegram.initWebhook();
     void resolveBotUsername(telegram);
+
+    if (telegram.bot && hasServiceAccount()) {
+      const startedAtMs = Date.now() - 10_000;
+      setInterval(() => {
+        void (async () => {
+          try {
+            const recent = await listRecentOrdersForMonitor(15);
+            for (const ord of recent) {
+              const createdMs = ord.createdAt ? Date.parse(ord.createdAt) : 0;
+              if (createdMs && createdMs >= startedAtMs) {
+                await telegram.sendOrderNotifications(ord);
+              }
+            }
+          } catch {
+            // Non-blocking order monitor
+          }
+        })();
+      }, 20_000);
+    }
   });
 }
 

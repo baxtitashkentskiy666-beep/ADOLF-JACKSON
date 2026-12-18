@@ -87,6 +87,12 @@ function translateFirebaseAuthError(err: unknown): string {
   if (code.includes('popup-closed-by-user') || msg.includes('popup-closed-by-user')) {
     return 'Вход через Google отменён.';
   }
+  if (code.includes('popup-blocked') || msg.includes('popup-blocked')) {
+    return 'Браузер заблокировал всплывающее окно Google. Войдите по email и паролю или разрешите всплывающие окна.';
+  }
+  if (code.includes('unauthorized-domain') || msg.includes('unauthorized-domain')) {
+    return 'Для входа через Google нужно добавить этот домен в Firebase Console (Authorized domains), либо войдите по email и паролю.';
+  }
   return 'Не удалось выполнить авторизацию. Проверьте данные и попробуйте снова.';
 }
 

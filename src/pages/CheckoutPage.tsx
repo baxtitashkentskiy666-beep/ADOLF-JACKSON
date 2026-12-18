@@ -488,14 +488,20 @@ export function CheckoutPage() {
       void (async () => {
         try {
           const idToken = await user.getIdToken();
-          await fetch('/api/bot/events/order', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${idToken}`,
-            },
-            body: JSON.stringify({orderNumber}),
-          });
+          const sendEvent = () =>
+            fetch('/api/bot/events/order', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({orderId, orderNumber}),
+            });
+          const resp = await sendEvent();
+          if (!resp.ok) {
+            await new Promise((r) => setTimeout(r, 700));
+            await sendEvent().catch(() => {});
+          }
         } catch {
           // Non-blocking
         }
