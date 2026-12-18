@@ -146,6 +146,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<AuthModalTab>('register');
   const [welcomeName, setWelcomeName] = useState<string | null>(null);
+  const [profileRevision, setProfileRevision] = useState(0);
 
   useEffect(() => {
     if (!welcomeName) return;
@@ -230,7 +231,8 @@ export function AuthProvider({children}: {children: ReactNode}) {
           await updateProfile(cred.user, {displayName: cleanNickname});
           await syncUserProfile(cred.user, cleanNickname);
           await resolveRole(cred.user);
-          setUser({...cred.user, displayName: cleanNickname} as User);
+          setUser(auth.currentUser ?? cred.user);
+          setProfileRevision((prev) => prev + 1);
           setAuthModalOpen(false);
           setWelcomeName(cleanNickname);
         }
@@ -310,8 +312,9 @@ export function AuthProvider({children}: {children: ReactNode}) {
     }
   }, []);
 
-  const value = useMemo(
-    () => ({
+  const value = useMemo(() => {
+    void profileRevision;
+    return {
       user,
       authReady,
       authBusy,
@@ -329,27 +332,27 @@ export function AuthProvider({children}: {children: ReactNode}) {
       signInWithEmail,
       signInWithGoogle,
       signOutUser,
-    }),
-    [
-      user,
-      authReady,
-      authBusy,
-      isOwner,
-      isAdmin,
-      authError,
-      authModalOpen,
-      authModalTab,
-      welcomeName,
-      dismissWelcome,
-      openAuthModal,
-      closeAuthModal,
-      clearAuthError,
-      registerWithEmail,
-      signInWithEmail,
-      signInWithGoogle,
-      signOutUser,
-    ],
-  );
+    };
+  }, [
+    user,
+    authReady,
+    authBusy,
+    isOwner,
+    isAdmin,
+    authError,
+    authModalOpen,
+    authModalTab,
+    welcomeName,
+    profileRevision,
+    dismissWelcome,
+    openAuthModal,
+    closeAuthModal,
+    clearAuthError,
+    registerWithEmail,
+    signInWithEmail,
+    signInWithGoogle,
+    signOutUser,
+  ]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

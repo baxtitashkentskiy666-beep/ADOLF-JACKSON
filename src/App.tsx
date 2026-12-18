@@ -9,7 +9,7 @@ import {MobileBottomNav} from './components/MobileBottomNav';
 import {NetworkStatusBanner} from './components/NetworkStatusBanner';
 import {SeasonEffects} from './components/SeasonEffects';
 import {SplashOverlay} from './components/SplashOverlay';
-import {AuthProvider} from './context/AuthContext';
+import {AuthProvider, useAuth, type AuthModalTab} from './context/AuthContext';
 import {CartProvider} from './context/CartContext';
 import {CatalogProvider} from './context/CatalogContext';
 import {FavoritesProvider} from './context/FavoritesContext';
@@ -47,9 +47,19 @@ function ScrollToTop() {
   return null;
 }
 
+function AuthEntryPage({tab}: {tab: AuthModalTab}) {
+  const {user, authReady, openAuthModal} = useAuth();
+  useEffect(() => {
+    if (authReady && !user) {
+      openAuthModal(tab);
+    }
+  }, [authReady, user, tab, openAuthModal]);
+  return <HomePage />;
+}
+
 function AppShell() {
   const {pathname} = useLocation();
-  const isTelegramWebApp = pathname === '/tg-app';
+  const isTelegramWebApp = pathname === '/tg-app' || pathname === '/tg-app/';
 
   if (isTelegramWebApp) {
     return (
@@ -83,6 +93,10 @@ function AppShell() {
             <Route path="/my-listings" element={<MyListingsPage />} />
             <Route path="/chat" element={<ChatPage />} />
             <Route path="/admin" element={<AdminPage />} />
+            <Route path="/register" element={<AuthEntryPage tab="register" />} />
+            <Route path="/signup" element={<AuthEntryPage tab="register" />} />
+            <Route path="/login" element={<AuthEntryPage tab="login" />} />
+            <Route path="/signin" element={<AuthEntryPage tab="login" />} />
             <Route path="*" element={<HomePage />} />
           </Routes>
         </main>

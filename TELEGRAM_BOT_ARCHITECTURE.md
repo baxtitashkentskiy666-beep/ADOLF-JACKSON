@@ -19,7 +19,7 @@
 4. `🛒 Корзина` (`cart:view`) — синхронизированная корзина, изменение количества, итог в сумах, кнопка быстрого заказа (`checkout:start`) или перехода к `/checkout`.
 5. `💬 Связь с продавцом` (`chats:list:0`) — список диалогов и быстрый ответ в чат прямо из Telegram (`cr:<hash>`).
 6. `👤 Личный кабинет` (`profile:menu`) — профиль, статус привязки, уведомлений, `📦 Мои объявления` (`mylist:0`), `📊 Проверить остатки` (`mylist:stock`), `❤️ Избранное` (`fav:list:0`).
-7. `📱 MyBazar App` (`web_app` → `https://mybazaraistudio.vercel.app/tg-app`) и `🌐 Сайт MyBazar` (`url` → `https://mybazaraistudio.vercel.app/`).
+7. `📱 MyBazar App` (`web_app` → `https://mybazar-uz.vercel.app/tg-app`) и `🌐 Сайт MyBazar` (`url` → `https://mybazar-uz.vercel.app/`).
 
 ---
 

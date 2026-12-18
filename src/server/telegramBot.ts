@@ -106,7 +106,7 @@ async function safeEditOrReply(
   await ctx.reply(text, extra);
 }
 
-const DEFAULT_SITE_URL = 'https://mybazaraistudio.vercel.app';
+const DEFAULT_SITE_URL = 'https://mybazar-uz.vercel.app';
 
 function getEnvConfig() {
   const token = String(process.env.TELEGRAM_BOT_TOKEN || '').trim();

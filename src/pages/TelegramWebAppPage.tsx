@@ -17,10 +17,15 @@ import {useAuth} from '../context/AuthContext';
 import {useCart} from '../context/CartContext';
 import {useFavorites} from '../context/FavoritesContext';
 import type {Product} from '../types/marketplace';
-import {botApiUrl} from '../utils/botApi';
+import {botApiUrl, DEFAULT_BOT_API_ORIGIN} from '../utils/botApi';
 import {formatUzs, sanitizeImageUrl} from '../utils/format';
 
-const SITE_BASE_URL = 'https://mybazaraistudio.vercel.app';
+function getSiteBaseUrl(): string {
+  if (typeof window !== 'undefined' && window.location.origin) {
+    return window.location.origin.replace(/\/+$/, '');
+  }
+  return DEFAULT_BOT_API_ORIGIN;
+}
 
 type AppTab = 'catalog' | 'orders' | 'cart' | 'chats' | 'profile';
 
@@ -106,6 +111,7 @@ export function TelegramWebAppPage() {
   const {user, openAuthModal} = useAuth();
   const {items: localCart, addItem, subtotal: localSubtotal, clearCart} = useCart();
   const {favoriteIds} = useFavorites();
+  const siteBaseUrl = getSiteBaseUrl();
 
   const [tab, setTab] = useState<AppTab>('catalog');
   const [initData, setInitData] = useState<string>('');
@@ -323,7 +329,12 @@ export function TelegramWebAppPage() {
                             </div>
                           )}
                           <div className="flex-1 min-w-0">
-                            <p className="text-sm font-bold text-white truncate">{p.title}</p>
+                            <a
+                              href={`${siteBaseUrl}/product/${p.id}`}
+                              className="block text-sm font-bold text-white hover:text-[#2DD4BF] transition-colors truncate"
+                            >
+                              {p.title}
+                            </a>
                             <p className="text-xs text-[#2DD4BF] font-semibold mt-0.5">
                               {formatUzs(p.price)}
                             </p>
@@ -425,7 +436,7 @@ export function TelegramWebAppPage() {
                       <span className="text-[#2DD4BF]">{formatUzs(localSubtotal)}</span>
                     </div>
                     <a
-                      href={`${SITE_BASE_URL}/checkout`}
+                      href={`${siteBaseUrl}/checkout`}
                       className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#14B8A6] hover:bg-[#0D9488] text-[#04101E] font-bold text-sm py-3 transition-colors"
                     >
                       <span>Перейти к оформлению</span>
@@ -447,7 +458,7 @@ export function TelegramWebAppPage() {
                   chats.map((ch) => (
                     <a
                       key={ch.id}
-                      href={`${SITE_BASE_URL}/chat?chatId=${encodeURIComponent(ch.id)}`}
+                      href={`${siteBaseUrl}/chat?chatId=${encodeURIComponent(ch.id)}`}
                       className="block rounded-2xl border border-teal-500/20 bg-[#0F1F3D] hover:border-teal-400/50 p-4 space-y-1 transition-colors"
                     >
                       <div className="flex items-center justify-between">
@@ -486,23 +497,32 @@ export function TelegramWebAppPage() {
                       </p>
                     </div>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={linking}
-                      onClick={() => void handleLinkInWebApp()}
-                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#14B8A6] hover:bg-[#0D9488] text-[#04101E] font-bold text-sm py-3 cursor-pointer disabled:opacity-60"
-                    >
-                      {linking ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Link2 className="w-4 h-4" />
-                      )}
-                      <span>
-                        {user
-                          ? 'Привязать этот аккаунт к Telegram'
-                          : 'Войти и привязать аккаунт MyBazar'}
-                      </span>
-                    </button>
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        disabled={linking}
+                        onClick={() => void handleLinkInWebApp()}
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#14B8A6] hover:bg-[#0D9488] text-[#04101E] font-bold text-sm py-3 cursor-pointer disabled:opacity-60"
+                      >
+                        {linking ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Link2 className="w-4 h-4" />
+                        )}
+                        <span>
+                          {user
+                            ? 'Привязать этот аккаунт к Telegram'
+                            : 'Войти и привязать аккаунт MyBazar'}
+                        </span>
+                      </button>
+                      <a
+                        href={`${siteBaseUrl}/my-listings`}
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-teal-500/30 bg-[#102347] hover:bg-[#162F5E] text-[#2DD4BF] font-semibold text-xs py-2.5 transition-colors"
+                      >
+                        <span>Открыть /my-listings на сайте</span>
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                      </a>
+                    </div>
                   )}
                 </div>
 

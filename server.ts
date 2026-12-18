@@ -115,6 +115,7 @@ async function startServer() {
   app.use((req, res, next) => {
     const origin = req.header('origin') || '';
     const allowed =
+      origin === 'https://mybazar-uz.vercel.app' ||
       origin === 'https://mybazaraistudio.vercel.app' ||
       origin.endsWith('.vercel.app') ||
       origin.endsWith('.railway.app') ||
