@@ -10,6 +10,7 @@ import {
   createOrderFromTelegramCart,
   consumeWebLinkTokenOrCode,
   findSellerUidInSnapshots,
+  getCachedPhotoFileId,
   getProductById,
   getProductPrimaryPhoto,
   getTelegramLinkByChatId,
@@ -26,6 +27,7 @@ import {
   resolveShortRef,
   saveTelegramLink,
   saveUserCart,
+  setCachedPhotoFileId,
   toggleUserFavorite,
   type FirestoreOrder,
   type FirestoreProduct,
@@ -94,6 +96,8 @@ async function safeEditOrReply(
   await ctx.reply(text, extra);
 }
 
+const DEFAULT_SITE_URL = 'https://mybazaraistudio.vercel.app';
+
 function getEnvConfig() {
   const token = String(process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const webhookSecret = String(
@@ -104,7 +108,11 @@ function getEnvConfig() {
       (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : ''),
   ).trim();
   const publicUrl = rawPublicUrl.replace(/\/+$/, '');
-  return {token, webhookSecret, publicUrl};
+  const rawSiteUrl = String(
+    process.env.SITE_URL || process.env.FRONTEND_URL || DEFAULT_SITE_URL,
+  ).trim();
+  const siteUrl = rawSiteUrl.replace(/\/+$/, '');
+  return {token, webhookSecret, publicUrl, siteUrl};
 }
 
 export function sanitizeLogText(input: unknown): string {
@@ -140,12 +148,13 @@ function formatUzs(amount: unknown): string {
 }
 
 function buildPublicHttpsUrl(relativePath: string): string | null {
-  const {publicUrl} = getEnvConfig();
-  if (!publicUrl || !publicUrl.startsWith('https://')) {
+  const {siteUrl, publicUrl} = getEnvConfig();
+  const base = siteUrl || publicUrl;
+  if (!base || !base.startsWith('https://')) {
     return null;
   }
   const clean = relativePath.startsWith('/') ? relativePath : `/${relativePath}`;
-  return `${publicUrl}${clean}`;
+  return `${base}${clean}`;
 }
 
 function addUrlButton(
@@ -234,9 +243,15 @@ function buildMainMenuKeyboard(linked: TelegramLinkRecord | null): InlineKeyboar
   return kb;
 }
 
+interface ResolvedTelegramPhoto {
+  input: string | InputFile;
+  cacheKey: string;
+  isFileId: boolean;
+}
+
 async function resolveTelegramPhotoInput(
   product: FirestoreProduct,
-): Promise<string | InputFile | null> {
+): Promise<ResolvedTelegramPhoto | null> {
   let raw = product.thumb || product.imageUrl || null;
   if (!raw) {
     raw = await getProductPrimaryPhoto(product.id).catch(() => null);
@@ -244,8 +259,20 @@ async function resolveTelegramPhotoInput(
   if (!raw) return null;
 
   const trimmed = raw.trim();
+  const photoSig = crypto
+    .createHash('sha1')
+    .update(`${product.id}:${trimmed.length}:${trimmed.slice(0, 128)}`)
+    .digest('base64url')
+    .slice(0, 12);
+  const cacheKey = `${product.id}:${photoSig}`;
+
+  const cachedFileId = getCachedPhotoFileId(cacheKey);
+  if (cachedFileId) {
+    return {input: cachedFileId, cacheKey, isFileId: true};
+  }
+
   if (trimmed.startsWith('https://')) {
-    return trimmed;
+    return {input: trimmed, cacheKey, isFileId: false};
   }
 
   const base64Match = /^data:image\/([a-zA-Z0-9+]+);base64,(.+)$/i.exec(trimmed);
@@ -253,7 +280,7 @@ async function resolveTelegramPhotoInput(
     const ext = base64Match[1].toLowerCase() === 'png' ? 'png' : 'jpg';
     const buffer = Buffer.from(base64Match[2], 'base64');
     if (buffer.length > 0 && buffer.length <= 10 * 1024 * 1024) {
-      return new InputFile(buffer, `product.${ext}`);
+      return {input: new InputFile(buffer, `product.${ext}`), cacheKey, isFileId: false};
     }
   }
 
@@ -265,11 +292,11 @@ async function resolveTelegramPhotoInput(
     ];
     for (const filePath of candidates) {
       if (fs.existsSync(filePath)) {
-        return new InputFile(filePath);
+        return {input: new InputFile(filePath), cacheKey, isFileId: false};
       }
     }
     const remote = buildPublicHttpsUrl(trimmed);
-    if (remote) return remote;
+    if (remote) return {input: remote, cacheKey, isFileId: false};
   }
 
   return null;
@@ -471,7 +498,10 @@ async function showProductCard(
   backCallback?: string,
 ): Promise<void> {
   const resolvedBack = backCallback || lastBackByChat.get(chatId) || 'cat:menu';
-  const product = await getProductById(productId);
+  const [product, link] = await Promise.all([
+    getProductById(productId),
+    getTelegramLinkByChatId(chatId),
+  ]);
   if (!product || !isProductAvailableForSale(product)) {
     const kb = new InlineKeyboard()
       .text('◀️ Назад', resolvedBack)
@@ -483,12 +513,11 @@ async function showProductCard(
     return;
   }
 
-  const link = await getTelegramLinkByChatId(chatId);
-  let isFav = false;
-  if (link) {
-    const favIds = await getUserFavoriteProductIds(link.uid).catch((): string[] => []);
-    isFav = favIds.includes(product.id);
-  }
+  const [favIds, photo] = await Promise.all([
+    link ? getUserFavoriteProductIds(link.uid).catch((): string[] => []) : Promise.resolve([]),
+    resolveTelegramPhotoInput(product),
+  ]);
+  const isFav = favIds.includes(product.id);
 
   const condLabel = product.condition === 'used' ? 'Б/У' : 'Новый';
   const desc = product.description
@@ -514,14 +543,20 @@ async function showProductCard(
     .text('◀️ Назад', resolvedBack)
     .text('🏠 Главное меню', 'menu:home');
 
-  const photo = await resolveTelegramPhotoInput(product);
   if (photo) {
+    if (!photo.isFileId) {
+      void ctx.replyWithChatAction('upload_photo').catch(() => {});
+    }
     try {
-      await ctx.replyWithPhoto(photo, {
+      const sent = await ctx.replyWithPhoto(photo.input, {
         caption,
         parse_mode: 'HTML',
         reply_markup: kb,
       });
+      const bestPhoto = sent.photo?.[sent.photo.length - 1];
+      if (!photo.isFileId && bestPhoto?.file_id) {
+        setCachedPhotoFileId(photo.cacheKey, bestPhoto.file_id);
+      }
       return;
     } catch (err) {
       console.error('Telegram replyWithPhoto fallback:', sanitizeLogText(err));
@@ -799,20 +834,27 @@ export class MyBazarTelegramService {
   async initWebhook(): Promise<void> {
     if (!this.bot) return;
     const {publicUrl, webhookSecret} = getEnvConfig();
-    await this.bot.api
-      .setMyCommands([{command: 'start', description: 'Главное меню и привязка аккаунта'}])
-      .catch(() => {});
+    const tasks: Array<Promise<unknown>> = [
+      this.bot.init().catch(() => {}),
+      this.bot.api
+        .setMyCommands([{command: 'start', description: 'Главное меню и привязка аккаунта'}])
+        .catch(() => {}),
+    ];
 
     if (publicUrl && webhookSecret) {
       const target = `${publicUrl}/telegram/webhook`;
-      await this.bot.api
-        .setWebhook(target, {
-          secret_token: webhookSecret,
-          allowed_updates: ['message', 'edited_message', 'callback_query'],
-        })
-        .then(() => console.log(`Telegram webhook set: ${target}`))
-        .catch((err) => console.error('Failed to set Telegram webhook:', sanitizeLogText(err)));
+      tasks.push(
+        this.bot.api
+          .setWebhook(target, {
+            secret_token: webhookSecret,
+            allowed_updates: ['message', 'edited_message', 'callback_query'],
+          })
+          .then(() => console.log(`Telegram webhook set: ${target}`))
+          .catch((err) => console.error('Failed to set Telegram webhook:', sanitizeLogText(err))),
+      );
     }
+
+    await Promise.all(tasks);
   }
 
   async handleWebhookRequest(req: Request, res: Response): Promise<void> {
@@ -882,7 +924,12 @@ export class MyBazarTelegramService {
     bot.on('callback_query:data', async (ctx) => {
       const chatId = String(ctx.chat?.id || ctx.from.id);
       const data = ctx.callbackQuery.data;
-      await ctx.answerCallbackQuery().catch(() => {});
+      const waitToastPromise =
+        data === 'noop'
+          ? ctx.answerCallbackQuery().catch(() => {})
+          : ctx
+              .answerCallbackQuery({text: '⏳ Пожалуйста, подождите...'})
+              .catch(() => {});
 
       try {
         if (data === 'noop') return;
@@ -1310,6 +1357,8 @@ export class MyBazarTelegramService {
             reply_markup: kb,
           })
           .catch(() => {});
+      } finally {
+        await waitToastPromise;
       }
     });
 

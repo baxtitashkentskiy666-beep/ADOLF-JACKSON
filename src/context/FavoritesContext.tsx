@@ -25,6 +25,7 @@ import {
 import {OverlayPortal} from '../components/OverlayPortal';
 import {db} from '../firebase';
 import {SPRINGS} from '../lib/motion';
+import {botApiUrl} from '../utils/botApi';
 import {useAuth} from './AuthContext';
 
 interface FavoritesContextValue {
@@ -171,7 +172,7 @@ export function FavoritesProvider({children}: {children: ReactNode}) {
       void (async () => {
         try {
           const idToken = await user.getIdToken();
-          const res = await fetch('/api/bot/favorites', {
+          const res = await fetch(botApiUrl('/api/bot/favorites'), {
             headers: {Authorization: `Bearer ${idToken}`},
           });
           if (res.ok) {
@@ -188,7 +189,7 @@ export function FavoritesProvider({children}: {children: ReactNode}) {
               loadedIds = merged;
             }
           }
-          await fetch('/api/bot/favorites', {
+          await fetch(botApiUrl('/api/bot/favorites'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -240,7 +241,7 @@ export function FavoritesProvider({children}: {children: ReactNode}) {
         void (async () => {
           try {
             const idToken = await user.getIdToken();
-            await fetch('/api/bot/favorites', {
+            await fetch(botApiUrl('/api/bot/favorites'), {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',

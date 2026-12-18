@@ -74,6 +74,7 @@ import {
 } from '../lib/motion';
 import {useEscapeKey, useScrollLock} from '../lib/useOverlayLock';
 import type {AdminMember, AdminModerationProduct, Product} from '../types/marketplace';
+import {botApiUrl} from '../utils/botApi';
 import {formatUzs, sanitizeImageUrl} from '../utils/format';
 import {create14DayExpiryDate, isProductExpired, mapFirestoreProduct} from '../utils/firestoreProducts';
 
@@ -442,7 +443,7 @@ export function AdminPage() {
           void (async () => {
             try {
               const idToken = await user.getIdToken();
-              await fetch('/api/bot/events/moderation', {
+              await fetch(botApiUrl('/api/bot/events/moderation'), {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
@@ -508,7 +509,7 @@ export function AdminPage() {
           void (async () => {
             try {
               const idToken = await user.getIdToken();
-              await fetch('/api/bot/events/moderation', {
+              await fetch(botApiUrl('/api/bot/events/moderation'), {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
@@ -578,7 +579,7 @@ export function AdminPage() {
       void (async () => {
         try {
           const idToken = await user.getIdToken();
-          await fetch('/api/bot/events/moderation', {
+          await fetch(botApiUrl('/api/bot/events/moderation'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -647,7 +648,7 @@ export function AdminPage() {
         void (async () => {
           try {
             const idToken = await user.getIdToken();
-            await fetch('/api/bot/events/moderation', {
+            await fetch(botApiUrl('/api/bot/events/moderation'), {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',

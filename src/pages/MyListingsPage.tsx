@@ -53,6 +53,7 @@ import {
 } from '../lib/motion';
 import {useEscapeKey, useScrollLock} from '../lib/useOverlayLock';
 import type {Product} from '../types/marketplace';
+import {botApiUrl} from '../utils/botApi';
 import {formatUzs, sanitizeImageUrl} from '../utils/format';
 import {
   create14DayExpiryDate,
@@ -157,7 +158,7 @@ export function MyListingsPage() {
     if (!user) return;
     try {
       const idToken = await user.getIdToken();
-      const res = await fetch('/api/bot/link-status', {
+      const res = await fetch(botApiUrl('/api/bot/link-status'), {
         headers: {Authorization: `Bearer ${idToken}`},
       });
       if (!res.ok) return;
@@ -181,7 +182,7 @@ export function MyListingsPage() {
       void (async () => {
         try {
           const idToken = await user.getIdToken();
-          const res = await fetch('/api/bot/complete-link', {
+          const res = await fetch(botApiUrl('/api/bot/complete-link'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -220,7 +221,7 @@ export function MyListingsPage() {
     setTgNotice(null);
     try {
       const idToken = await user.getIdToken();
-      const res = await fetch('/api/bot/link-code', {
+      const res = await fetch(botApiUrl('/api/bot/link-code'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -253,7 +254,7 @@ export function MyListingsPage() {
     setTgNotice(null);
     try {
       const idToken = await user.getIdToken();
-      await fetch('/api/bot/link', {
+      await fetch(botApiUrl('/api/bot/link'), {
         method: 'DELETE',
         headers: {Authorization: `Bearer ${idToken}`},
       });
@@ -322,7 +323,7 @@ export function MyListingsPage() {
       void (async () => {
         try {
           const idToken = await user.getIdToken();
-          await fetch('/api/bot/seller-listings', {
+          await fetch(botApiUrl('/api/bot/seller-listings'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',

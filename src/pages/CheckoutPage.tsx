@@ -35,6 +35,7 @@ import {
 } from '../lib/motion';
 import {useScrollLock} from '../lib/useOverlayLock';
 import type {OrderRecord, PaymentMethod} from '../types/marketplace';
+import {botApiUrl} from '../utils/botApi';
 import {sendOrderChatNotifications, type OrderSellerItemInput} from '../utils/chat';
 import {formatUzs} from '../utils/format';
 import {isProductExpired, mapFirestoreProduct} from '../utils/firestoreProducts';
@@ -489,7 +490,7 @@ export function CheckoutPage() {
         try {
           const idToken = await user.getIdToken();
           const sendEvent = () =>
-            fetch('/api/bot/events/order', {
+            fetch(botApiUrl('/api/bot/events/order'), {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',

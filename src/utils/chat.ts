@@ -6,6 +6,7 @@ import {
 } from 'firebase/firestore';
 import {auth, db} from '../firebase';
 import type {PaymentMethod} from '../types/marketplace';
+import {botApiUrl} from './botApi';
 import {formatUzs} from './format';
 
 export function buildChatId(uidA: string, uidB: string): string {
@@ -201,7 +202,7 @@ export async function sendChatMessage(params: {
     try {
       const idToken = await auth.currentUser?.getIdToken();
       if (!idToken) return;
-      await fetch('/api/bot/events/chat', {
+      await fetch(botApiUrl('/api/bot/events/chat'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

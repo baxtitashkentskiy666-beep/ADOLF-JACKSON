@@ -509,9 +509,28 @@ export function isProductAvailableForSale(p: FirestoreProduct): boolean {
   return true;
 }
 
-// --- Public catalog queries (work with or without service account!) ---
+// --- Public catalog queries with fast in-memory TTL + stale-while-revalidate caches ---
 
-export async function listActiveCatalogProducts(limitCount = 150): Promise<FirestoreProduct[]> {
+const CATALOG_CACHE_FRESH_MS = 30_000;
+const CATALOG_CACHE_STALE_MS = 180_000;
+const PRODUCT_CACHE_FRESH_MS = 30_000;
+const PHOTO_URL_CACHE_MS = 10 * 60_000;
+
+let catalogCache: {items: FirestoreProduct[]; fetchedAtMs: number} | null = null;
+let catalogInflight: Promise<FirestoreProduct[]> | null = null;
+const productByIdCache = new Map<string, {product: FirestoreProduct; fetchedAtMs: number}>();
+const primaryPhotoCache = new Map<string, {url: string | null; fetchedAtMs: number}>();
+
+export function invalidateProductCache(productId?: string): void {
+  catalogCache = null;
+  if (productId) {
+    productByIdCache.delete(productId);
+  } else {
+    productByIdCache.clear();
+  }
+}
+
+async function fetchActiveCatalogFromFirestore(limitCount = 200): Promise<FirestoreProduct[]> {
   const rows = await runFirestoreQuery({
     from: [{collectionId: 'products'}],
     where: {
@@ -521,35 +540,92 @@ export async function listActiveCatalogProducts(limitCount = 150): Promise<Fires
         value: {booleanValue: true},
       },
     },
-    limit: limitCount,
+    limit: Math.max(limitCount, 200),
   });
 
-  return rows
+  const now = Date.now();
+  const active = rows
     .map((r) => mapProductDoc(r.id, r.data))
     .filter((p) => isProductAvailableForSale(p));
+
+  catalogCache = {items: active, fetchedAtMs: now};
+  for (const prod of active) {
+    productByIdCache.set(prod.id, {product: prod, fetchedAtMs: now});
+  }
+  return active;
+}
+
+function refreshCatalogInBackground(limitCount = 200): Promise<FirestoreProduct[]> {
+  if (!catalogInflight) {
+    catalogInflight = fetchActiveCatalogFromFirestore(limitCount).finally(() => {
+      catalogInflight = null;
+    });
+  }
+  return catalogInflight;
+}
+
+export async function warmCatalogCache(): Promise<void> {
+  await listActiveCatalogProducts(200).catch(() => []);
+}
+
+export async function listActiveCatalogProducts(limitCount = 150): Promise<FirestoreProduct[]> {
+  const now = Date.now();
+  if (catalogCache) {
+    const age = now - catalogCache.fetchedAtMs;
+    if (age < CATALOG_CACHE_FRESH_MS) {
+      return catalogCache.items.slice(0, limitCount);
+    }
+    if (age < CATALOG_CACHE_STALE_MS) {
+      void refreshCatalogInBackground(Math.max(limitCount, 200)).catch(() => {});
+      return catalogCache.items.slice(0, limitCount);
+    }
+  }
+
+  const fresh = await refreshCatalogInBackground(Math.max(limitCount, 200));
+  return fresh.slice(0, limitCount);
 }
 
 export async function getProductById(
   productId: string,
   overrideToken?: string | null,
 ): Promise<FirestoreProduct | null> {
+  if (!overrideToken) {
+    const cached = productByIdCache.get(productId);
+    if (cached && Date.now() - cached.fetchedAtMs < PRODUCT_CACHE_FRESH_MS) {
+      return cached.product;
+    }
+  }
   const res = await getFirestoreDoc(`products/${encodeURIComponent(productId)}`, overrideToken);
   if (res.status !== 200 || !res.data) return null;
-  return mapProductDoc(res.id, res.data);
+  const mapped = mapProductDoc(res.id, res.data);
+  if (!overrideToken) {
+    productByIdCache.set(productId, {product: mapped, fetchedAtMs: Date.now()});
+  }
+  return mapped;
 }
 
 export async function getProductPrimaryPhoto(
   productId: string,
   overrideToken?: string | null,
 ): Promise<string | null> {
+  if (!overrideToken) {
+    const cached = primaryPhotoCache.get(productId);
+    if (cached && Date.now() - cached.fetchedAtMs < PHOTO_URL_CACHE_MS) {
+      return cached.url;
+    }
+  }
   const docRes = await getFirestoreDoc(
     `products/${encodeURIComponent(productId)}/photos/photo-0`,
     overrideToken,
   );
-  if (docRes.status === 200 && typeof docRes.data?.url === 'string' && docRes.data.url.trim()) {
-    return docRes.data.url.trim();
+  const url =
+    docRes.status === 200 && typeof docRes.data?.url === 'string' && docRes.data.url.trim()
+      ? docRes.data.url.trim()
+      : null;
+  if (!overrideToken) {
+    primaryPhotoCache.set(productId, {url, fetchedAtMs: Date.now()});
   }
-  return null;
+  return url;
 }
 
 export function findSellerUidInSnapshots(productId: string): string {
@@ -717,6 +793,19 @@ function persistBotState(): void {
     fs.writeFileSync(BOT_STATE_FILE, JSON.stringify(payload), 'utf8');
   } catch {
     // Ignore disk write issues in read-only environments
+  }
+}
+
+export function getCachedPhotoFileId(cacheKey: string): string | null {
+  return memoryShortRefs.get(`tgfid:${cacheKey}`) || null;
+}
+
+export function setCachedPhotoFileId(cacheKey: string, fileId: string): void {
+  if (!cacheKey || !fileId) return;
+  const fullKey = `tgfid:${cacheKey}`;
+  if (memoryShortRefs.get(fullKey) !== fileId) {
+    memoryShortRefs.set(fullKey, fileId);
+    persistBotState();
   }
 }
 

@@ -12,6 +12,7 @@ import {
 } from 'react';
 import {OverlayPortal} from '../components/OverlayPortal';
 import type {CartItem, Product} from '../types/marketplace';
+import {botApiUrl} from '../utils/botApi';
 import {sanitizeImageUrl} from '../utils/format';
 import {useAuth} from './AuthContext';
 
@@ -121,7 +122,7 @@ export function CartProvider({children}: {children: ReactNode}) {
     const pullRemoteCart = async () => {
       try {
         const idToken = await user.getIdToken();
-        const res = await fetch('/api/bot/cart', {
+        const res = await fetch(botApiUrl('/api/bot/cart'), {
           headers: {Authorization: `Bearer ${idToken}`},
         });
         if (!res.ok || cancelled) return;
@@ -160,7 +161,7 @@ export function CartProvider({children}: {children: ReactNode}) {
       void (async () => {
         try {
           const idToken = await user.getIdToken();
-          await fetch('/api/bot/cart', {
+          await fetch(botApiUrl('/api/bot/cart'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',

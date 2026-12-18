@@ -12,6 +12,7 @@ import {
   getUserCart,
   getUserFavoriteProductIds,
   hasServiceAccount,
+  invalidateProductCache,
   isCallerAdmin,
   isProductAvailableForSale,
   listRecentOrdersForMonitor,
@@ -21,6 +22,7 @@ import {
   saveUserCart,
   setUserFavoriteProductIds,
   verifyFirebaseIdToken,
+  warmCatalogCache,
   type VerifiedFirebaseUser,
 } from './src/server/firestoreAdmin';
 import {MyBazarTelegramService, sanitizeLogText} from './src/server/telegramBot';
@@ -98,6 +100,25 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', true);
   app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    const origin = req.header('origin') || '';
+    const allowed =
+      origin === 'https://mybazaraistudio.vercel.app' ||
+      origin.endsWith('.vercel.app') ||
+      origin.endsWith('.railway.app') ||
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+    if (allowed) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
   app.use(express.json({limit: '100kb'}));
 
   const telegram = new MyBazarTelegramService();
@@ -449,6 +470,7 @@ async function startServer() {
         return res.status(403).json({error: 'Forbidden'});
       }
 
+      invalidateProductCache(productId);
       const prod = await getProductById(productId, auth.idToken).catch(() => null);
       const sellerUid =
         prod?.sellerUid ||
@@ -506,6 +528,7 @@ async function startServer() {
       }
 
       const report = await telegram.sendOrderNotifications(result.order, undefined, auth.idToken);
+      invalidateProductCache();
       console.log(
         `Order notification processed (${result.order.orderNumber}): buyerNotified=${report.buyerNotified}, sellersNotified=${report.sellersNotified}, unlinkedSellers=${report.sellersWithoutLink.length}`,
       );
@@ -552,6 +575,7 @@ async function startServer() {
     console.log(`MyBazar server running on http://0.0.0.0:${PORT}`);
     void telegram.initWebhook();
     void resolveBotUsername(telegram);
+    void warmCatalogCache();
 
     if (telegram.bot && hasServiceAccount()) {
       const startedAtMs = Date.now() - 10_000;
