@@ -39,10 +39,22 @@ export interface FirestoreProduct {
   condition?: 'new' | 'used';
   deliveryText?: string;
   is_active: boolean;
-  status?: 'pending' | 'active' | 'unpublished';
+  status?: 'pending' | 'active' | 'unpublished' | 'archived';
   unpublishReason?: string;
   createdAt?: string;
   expiresAt?: string;
+}
+
+export interface TelegramChatPreview {
+  id: string;
+  buyerUid: string;
+  buyerName: string;
+  sellerUid: string;
+  sellerName: string;
+  lastProductId: string;
+  lastProductTitle: string;
+  lastMessage: string;
+  lastMessageAt: string;
 }
 
 export interface FirestoreOrderItem {
@@ -452,7 +464,10 @@ export function mapProductDoc(id: string, raw: Record<string, unknown>): Firesto
     undefined;
 
   const status =
-    raw.status === 'pending' || raw.status === 'active' || raw.status === 'unpublished'
+    raw.status === 'pending' ||
+    raw.status === 'active' ||
+    raw.status === 'unpublished' ||
+    raw.status === 'archived'
       ? raw.status
       : undefined;
 
@@ -705,6 +720,8 @@ interface PersistedBotState {
   carts: Array<{uid: string; items: TelegramCartEntry[]}>;
   favorites?: Array<{uid: string; productIds: string[]}>;
   sellerListings?: Array<{uid: string; products: FirestoreProduct[]}>;
+  ordersByBuyer?: Array<{uid: string; orders: FirestoreOrder[]}>;
+  chatsByUser?: Array<{uid: string; chats: TelegramChatPreview[]}>;
   shortRefs?: Array<{key: string; val: string}>;
 }
 
@@ -713,6 +730,8 @@ const memoryLinksByUid = new Map<string, TelegramLinkRecord>();
 const memoryCarts = new Map<string, TelegramCartEntry[]>();
 const memoryFavorites = new Map<string, string[]>();
 const memorySellerListings = new Map<string, FirestoreProduct[]>();
+const memoryOrdersByBuyer = new Map<string, FirestoreOrder[]>();
+const memoryChatsByUser = new Map<string, TelegramChatPreview[]>();
 const memoryShortRefs = new Map<string, string>();
 const memoryCodes = new Map<
   string,
@@ -771,6 +790,20 @@ function loadPersistedBotState(): void {
         }
       }
     }
+    if (Array.isArray(raw.ordersByBuyer)) {
+      for (const ob of raw.ordersByBuyer) {
+        if (ob && typeof ob.uid === 'string' && Array.isArray(ob.orders)) {
+          memoryOrdersByBuyer.set(ob.uid, ob.orders);
+        }
+      }
+    }
+    if (Array.isArray(raw.chatsByUser)) {
+      for (const cu of raw.chatsByUser) {
+        if (cu && typeof cu.uid === 'string' && Array.isArray(cu.chats)) {
+          memoryChatsByUser.set(cu.uid, cu.chats);
+        }
+      }
+    }
   } catch {
     // Ignore unreadable fallback state
   }
@@ -787,6 +820,14 @@ function persistBotState(): void {
       sellerListings: Array.from(memorySellerListings.entries()).map(([uid, products]) => ({
         uid,
         products,
+      })),
+      ordersByBuyer: Array.from(memoryOrdersByBuyer.entries()).map(([uid, orders]) => ({
+        uid,
+        orders: orders.slice(0, 30),
+      })),
+      chatsByUser: Array.from(memoryChatsByUser.entries()).map(([uid, chats]) => ({
+        uid,
+        chats: chats.slice(0, 40),
       })),
       shortRefs: recentRefs.map(([key, val]) => ({key, val})),
     };
@@ -1254,6 +1295,7 @@ export async function findOrderByNumber(
       if (byId.status === 200 && byId.data) {
         const mapped = mapOrderDoc(byId.id, byId.data);
         if (!orderNumber || mapped.orderNumber === orderNumber) {
+          saveOrderRecord(mapped);
           return {status: 200, order: mapped};
         }
       }
@@ -1418,84 +1460,308 @@ export async function createOrderFromTelegramCart(params: {
 
   await saveUserCart(params.uid, []);
 
+  const builtOrder: FirestoreOrder = {
+    id: orderId,
+    orderNumber,
+    buyerUid: params.uid,
+    fullName: params.fullName,
+    phone: params.phone,
+    city: params.city,
+    address: params.address,
+    paymentMethod: params.paymentMethod,
+    items,
+    subtotal,
+    deliveryFee,
+    total,
+    status: 'confirmed',
+    createdAt: now.toISOString(),
+  };
+  saveOrderRecord(builtOrder);
+
   return {
-    order: {
-      id: orderId,
-      orderNumber,
-      buyerUid: params.uid,
-      fullName: params.fullName,
-      phone: params.phone,
-      city: params.city,
-      address: params.address,
-      paymentMethod: params.paymentMethod,
-      items,
-      subtotal,
-      deliveryFee,
-      total,
-      status: 'confirmed',
-      createdAt: now.toISOString(),
-    },
+    order: builtOrder,
     sellerIdsByProduct,
   };
+}
+
+export function saveOrderRecord(order: FirestoreOrder): void {
+  if (!order.buyerUid) return;
+  const list = memoryOrdersByBuyer.get(order.buyerUid) || [];
+  const next = [order, ...list.filter((o) => o.orderNumber !== order.orderNumber)].slice(0, 30);
+  memoryOrdersByBuyer.set(order.buyerUid, next);
+  persistBotState();
+}
+
+export async function listBuyerOrders(uid: string): Promise<FirestoreOrder[]> {
+  if (hasServiceAccount()) {
+    try {
+      const rows = await runFirestoreQuery({
+        from: [{collectionId: 'orders'}],
+        where: {
+          fieldFilter: {
+            field: {fieldPath: 'buyerUid'},
+            op: 'EQUAL',
+            value: {stringValue: uid},
+          },
+        },
+        limit: 30,
+      });
+      const mapped = rows
+        .map((r) => mapOrderDoc(r.id, r.data))
+        .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+      if (mapped.length > 0) {
+        memoryOrdersByBuyer.set(uid, mapped);
+        persistBotState();
+      }
+      return mapped;
+    } catch {
+      // Fallback to persisted state
+    }
+  }
+  return memoryOrdersByBuyer.get(uid) || [];
+}
+
+export function recordChatPreview(chat: TelegramChatPreview): void {
+  const uids = Array.from(new Set([chat.buyerUid, chat.sellerUid].filter(Boolean)));
+  for (const uid of uids) {
+    const existing = memoryChatsByUser.get(uid) || [];
+    const next = [chat, ...existing.filter((c) => c.id !== chat.id)]
+      .sort((a, b) => Date.parse(b.lastMessageAt) - Date.parse(a.lastMessageAt))
+      .slice(0, 40);
+    memoryChatsByUser.set(uid, next);
+  }
+  persistBotState();
+}
+
+export function saveUserChatsSnapshot(uid: string, chats: TelegramChatPreview[]): void {
+  const clean = chats
+    .filter((c) => c && typeof c.id === 'string' && c.id.trim())
+    .slice(0, 40);
+  memoryChatsByUser.set(uid, clean);
+  persistBotState();
+}
+
+export async function listUserChats(uid: string): Promise<TelegramChatPreview[]> {
+  if (hasServiceAccount()) {
+    try {
+      const rows = await runFirestoreQuery({
+        from: [{collectionId: 'chats'}],
+        where: {
+          fieldFilter: {
+            field: {fieldPath: 'participants'},
+            op: 'ARRAY_CONTAINS',
+            value: {stringValue: uid},
+          },
+        },
+        limit: 30,
+      });
+      const mapped: TelegramChatPreview[] = rows
+        .map((r) => ({
+          id: typeof r.data.id === 'string' ? r.data.id : r.id,
+          buyerUid: typeof r.data.buyerUid === 'string' ? r.data.buyerUid : '',
+          buyerName: typeof r.data.buyerName === 'string' ? r.data.buyerName : 'Покупатель',
+          sellerUid: typeof r.data.sellerUid === 'string' ? r.data.sellerUid : '',
+          sellerName: typeof r.data.sellerName === 'string' ? r.data.sellerName : 'Продавец',
+          lastProductId: typeof r.data.lastProductId === 'string' ? r.data.lastProductId : '',
+          lastProductTitle:
+            typeof r.data.lastProductTitle === 'string' ? r.data.lastProductTitle : 'Товар',
+          lastMessage: typeof r.data.lastMessage === 'string' ? r.data.lastMessage : '',
+          lastMessageAt:
+            typeof r.data.lastMessageAt === 'string'
+              ? r.data.lastMessageAt
+              : new Date().toISOString(),
+        }))
+        .sort((a, b) => Date.parse(b.lastMessageAt) - Date.parse(a.lastMessageAt));
+      if (mapped.length > 0) {
+        memoryChatsByUser.set(uid, mapped);
+        persistBotState();
+      }
+      return mapped;
+    } catch {
+      // Fallback to cached snapshots
+    }
+  }
+  return memoryChatsByUser.get(uid) || [];
 }
 
 export async function appendChatReplyFromTelegram(params: {
   chatId: string;
   senderUid: string;
   text: string;
-}): Promise<{recipientUid: string; senderName: string; productTitle: string} | null> {
-  const chatRes = await getFirestoreDoc(`chats/${encodeURIComponent(params.chatId)}`);
-  if (chatRes.status !== 200 || !chatRes.data) return null;
-
-  const chat = chatRes.data;
-  const participants = Array.isArray(chat.participants) ? (chat.participants as string[]) : [];
-  if (!participants.includes(params.senderUid)) return null;
-
-  const buyerUid = typeof chat.buyerUid === 'string' ? chat.buyerUid : '';
-  const sellerUid = typeof chat.sellerUid === 'string' ? chat.sellerUid : '';
-  const buyerName = typeof chat.buyerName === 'string' ? chat.buyerName : 'Покупатель';
-  const sellerName = typeof chat.sellerName === 'string' ? chat.sellerName : 'Продавец';
-  const productTitle = typeof chat.lastProductTitle === 'string' ? chat.lastProductTitle : 'Товар';
-
-  const isBuyer = params.senderUid === buyerUid;
-  const senderName = isBuyer ? buyerName : sellerName;
-  const recipientUid = isBuyer ? sellerUid : buyerUid;
-
+  fallbackProduct?: {productId: string; productTitle: string; sellerUid: string; sellerName: string; senderName?: string};
+}): Promise<{
+  recipientUid: string;
+  senderName: string;
+  productTitle: string;
+  storedInFirestore: boolean;
+} | null> {
   const cleanText = params.text.trim().slice(0, 1500);
   if (!cleanText) return null;
-
-  const messageId = `msg-${crypto.randomUUID()}`;
   const now = new Date();
   const token = await getAdminAccessToken();
-  if (!token) return null;
 
-  await setFirestoreDoc(
-    `chats/${encodeURIComponent(params.chatId)}/messages/${encodeURIComponent(messageId)}`,
-    {
-      id: messageId,
-      senderUid: params.senderUid,
-      senderName,
-      text: cleanText,
-      type: 'text',
-      createdAt: now,
-    },
-    token,
-  );
+  if (token) {
+    const chatRes = await getFirestoreDoc(`chats/${encodeURIComponent(params.chatId)}`, token);
+    if (chatRes.status === 200 && chatRes.data) {
+      const chat = chatRes.data;
+      const participants = Array.isArray(chat.participants) ? (chat.participants as string[]) : [];
+      if (!participants.includes(params.senderUid)) return null;
 
-  await firestoreFetch(
-    `/chats/${encodeURIComponent(params.chatId)}?updateMask.fieldPaths=lastMessage&updateMask.fieldPaths=lastMessageAt&updateMask.fieldPaths=updatedAt`,
-    {
-      method: 'PATCH',
-      token,
-      body: {
-        fields: toFirestoreFields({
+      const buyerUid = typeof chat.buyerUid === 'string' ? chat.buyerUid : '';
+      const sellerUid = typeof chat.sellerUid === 'string' ? chat.sellerUid : '';
+      const buyerName = typeof chat.buyerName === 'string' ? chat.buyerName : 'Покупатель';
+      const sellerName = typeof chat.sellerName === 'string' ? chat.sellerName : 'Продавец';
+      const productTitle = typeof chat.lastProductTitle === 'string' ? chat.lastProductTitle : 'Товар';
+      const productId = typeof chat.lastProductId === 'string' ? chat.lastProductId : '';
+
+      const isBuyer = params.senderUid === buyerUid;
+      const senderName = isBuyer ? buyerName : sellerName;
+      const recipientUid = isBuyer ? sellerUid : buyerUid;
+
+      const messageId = `msg-${crypto.randomUUID()}`;
+      await setFirestoreDoc(
+        `chats/${encodeURIComponent(params.chatId)}/messages/${encodeURIComponent(messageId)}`,
+        {
+          id: messageId,
+          senderUid: params.senderUid,
+          senderName,
+          text: cleanText,
+          type: 'text',
+          createdAt: now,
+        },
+        token,
+      );
+
+      await firestoreFetch(
+        `/chats/${encodeURIComponent(params.chatId)}?updateMask.fieldPaths=lastMessage&updateMask.fieldPaths=lastMessageAt&updateMask.fieldPaths=updatedAt`,
+        {
+          method: 'PATCH',
+          token,
+          body: {
+            fields: toFirestoreFields({
+              lastMessage: cleanText.slice(0, 600),
+              lastMessageAt: now,
+              updatedAt: now,
+            }),
+          },
+        },
+      );
+
+      recordChatPreview({
+        id: params.chatId,
+        buyerUid,
+        buyerName,
+        sellerUid,
+        sellerName,
+        lastProductId: productId,
+        lastProductTitle: productTitle,
+        lastMessage: cleanText.slice(0, 600),
+        lastMessageAt: now.toISOString(),
+      });
+
+      return {recipientUid, senderName, productTitle, storedInFirestore: true};
+    }
+
+    if (params.fallbackProduct) {
+      const fb = params.fallbackProduct;
+      const buyerName = (fb.senderName || 'Покупатель').slice(0, 100);
+      const sellerName = (fb.sellerName || 'Продавец').slice(0, 100);
+      const productTitle = (fb.productTitle || 'Товар').slice(0, 140);
+      const participants =
+        params.senderUid === fb.sellerUid
+          ? [params.senderUid]
+          : [params.senderUid, fb.sellerUid];
+      const messageId = `msg-${crypto.randomUUID()}`;
+
+      await setFirestoreDoc(
+        `chats/${encodeURIComponent(params.chatId)}`,
+        {
+          id: params.chatId,
+          participants,
+          buyerUid: params.senderUid,
+          buyerName,
+          sellerUid: fb.sellerUid,
+          sellerName,
+          lastProductId: fb.productId,
+          lastProductTitle: productTitle,
           lastMessage: cleanText.slice(0, 600),
           lastMessageAt: now,
+          createdAt: now,
           updatedAt: now,
-        }),
-      },
-    },
-  );
+        },
+        token,
+      );
 
-  return {recipientUid, senderName, productTitle};
+      await setFirestoreDoc(
+        `chats/${encodeURIComponent(params.chatId)}/messages/${encodeURIComponent(messageId)}`,
+        {
+          id: messageId,
+          senderUid: params.senderUid,
+          senderName: buyerName,
+          text: cleanText,
+          type: 'text',
+          createdAt: now,
+        },
+        token,
+      );
+
+      recordChatPreview({
+        id: params.chatId,
+        buyerUid: params.senderUid,
+        buyerName,
+        sellerUid: fb.sellerUid,
+        sellerName,
+        lastProductId: fb.productId,
+        lastProductTitle: productTitle,
+        lastMessage: cleanText.slice(0, 600),
+        lastMessageAt: now.toISOString(),
+      });
+
+      return {recipientUid: fb.sellerUid, senderName: buyerName, productTitle, storedInFirestore: true};
+    }
+    return null;
+  }
+
+  // Fallback without service account: route via cached chat previews / direct seller lookup
+  const cached = (memoryChatsByUser.get(params.senderUid) || []).find(
+    (c) => c.id === params.chatId,
+  );
+  if (cached) {
+    const isBuyer = params.senderUid === cached.buyerUid;
+    const senderName = isBuyer ? cached.buyerName : cached.sellerName;
+    const recipientUid = isBuyer ? cached.sellerUid : cached.buyerUid;
+    recordChatPreview({
+      ...cached,
+      lastMessage: cleanText.slice(0, 600),
+      lastMessageAt: now.toISOString(),
+    });
+    return {
+      recipientUid,
+      senderName,
+      productTitle: cached.lastProductTitle,
+      storedInFirestore: false,
+    };
+  }
+  if (params.fallbackProduct) {
+    const fb = params.fallbackProduct;
+    const buyerName = (fb.senderName || 'Покупатель').slice(0, 100);
+    recordChatPreview({
+      id: params.chatId,
+      buyerUid: params.senderUid,
+      buyerName,
+      sellerUid: fb.sellerUid,
+      sellerName: fb.sellerName || 'Продавец',
+      lastProductId: fb.productId,
+      lastProductTitle: fb.productTitle || 'Товар',
+      lastMessage: cleanText.slice(0, 600),
+      lastMessageAt: now.toISOString(),
+    });
+    return {
+      recipientUid: fb.sellerUid,
+      senderName: buyerName,
+      productTitle: fb.productTitle,
+      storedInFirestore: false,
+    };
+  }
+  return null;
 }

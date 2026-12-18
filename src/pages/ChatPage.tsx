@@ -26,6 +26,7 @@ import {useAuth} from '../context/AuthContext';
 import {db} from '../firebase';
 import {EASE_SMOOTH, fadeIn, fadeUpCompact, scaleIn} from '../lib/motion';
 import type {ChatMessage, ChatThread} from '../types/marketplace';
+import {botApiUrl} from '../utils/botApi';
 import {buildChatId, sendChatMessage} from '../utils/chat';
 
 function parseIso(val: unknown): string {
@@ -107,6 +108,21 @@ export function ChatPage() {
 
         setChats(list);
         setLoadingChats(false);
+        void (async () => {
+          try {
+            const idToken = await user.getIdToken();
+            await fetch(botApiUrl('/api/bot/chats-sync'), {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({chats: list}),
+            });
+          } catch {
+            // Non-blocking sync
+          }
+        })();
       },
       () => {
         setChatError('Не удалось загрузить список чатов.');

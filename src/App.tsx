@@ -25,6 +25,7 @@ import {HomePage} from './pages/HomePage';
 import {MyListingsPage} from './pages/MyListingsPage';
 import {ProductDetailPage} from './pages/ProductDetailPage';
 import {SellPage} from './pages/SellPage';
+import {TelegramWebAppPage} from './pages/TelegramWebAppPage';
 
 function ScrollToTop() {
   const {pathname, hash} = useLocation();
@@ -46,6 +47,52 @@ function ScrollToTop() {
   return null;
 }
 
+function AppShell() {
+  const {pathname} = useLocation();
+  const isTelegramWebApp = pathname === '/tg-app';
+
+  if (isTelegramWebApp) {
+    return (
+      <>
+        <ScrollToTop />
+        <AuthModal />
+        <TelegramWebAppPage />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <SplashOverlay />
+      <NetworkStatusBanner />
+      <ScrollToTop />
+      <div className="relative min-h-screen flex flex-col season-page-bg text-slate-900 dark:text-slate-100">
+        <SeasonEffects />
+        <Header />
+        <AuthModal />
+        <main className="relative z-[var(--z-content)] flex-1 flex flex-col">
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/catalog" element={<CatalogPage />} />
+            <Route path="/product/:id" element={<ProductDetailPage />} />
+            <Route path="/favorites" element={<FavoritesPage />} />
+            <Route path="/cart" element={<CartPage />} />
+            <Route path="/checkout" element={<CheckoutPage />} />
+            <Route path="/about" element={<AboutPage />} />
+            <Route path="/sell" element={<SellPage />} />
+            <Route path="/my-listings" element={<MyListingsPage />} />
+            <Route path="/chat" element={<ChatPage />} />
+            <Route path="/admin" element={<AdminPage />} />
+            <Route path="*" element={<HomePage />} />
+          </Routes>
+        </main>
+        <Footer />
+        <MobileBottomNav />
+      </div>
+    </>
+  );
+}
+
 export default function App() {
   return (
     <MotionConfig reducedMotion="user">
@@ -56,32 +103,7 @@ export default function App() {
               <CatalogProvider>
                 <FavoritesProvider>
                   <CartProvider>
-                    <SplashOverlay />
-                    <NetworkStatusBanner />
-                    <ScrollToTop />
-                    <div className="relative min-h-screen flex flex-col season-page-bg text-slate-900 dark:text-slate-100">
-                      <SeasonEffects />
-                      <Header />
-                      <AuthModal />
-                      <main className="relative z-[var(--z-content)] flex-1 flex flex-col">
-                        <Routes>
-                          <Route path="/" element={<HomePage />} />
-                          <Route path="/catalog" element={<CatalogPage />} />
-                          <Route path="/product/:id" element={<ProductDetailPage />} />
-                          <Route path="/favorites" element={<FavoritesPage />} />
-                          <Route path="/cart" element={<CartPage />} />
-                          <Route path="/checkout" element={<CheckoutPage />} />
-                          <Route path="/about" element={<AboutPage />} />
-                          <Route path="/sell" element={<SellPage />} />
-                          <Route path="/my-listings" element={<MyListingsPage />} />
-                          <Route path="/chat" element={<ChatPage />} />
-                          <Route path="/admin" element={<AdminPage />} />
-                          <Route path="*" element={<HomePage />} />
-                        </Routes>
-                      </main>
-                      <Footer />
-                      <MobileBottomNav />
-                    </div>
+                    <AppShell />
                   </CartProvider>
                 </FavoritesProvider>
               </CatalogProvider>

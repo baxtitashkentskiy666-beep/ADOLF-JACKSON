@@ -21,7 +21,9 @@ import {
   hasServiceAccount,
   isProductAvailableForSale,
   listActiveCatalogProducts,
+  listBuyerOrders,
   listSellerProducts,
+  listUserChats,
   registerShortRef,
   removeTelegramLinkByChatId,
   resolveShortRef,
@@ -38,6 +40,14 @@ type ConversationStateInput =
   | {step: 'awaiting_link_code'}
   | {step: 'awaiting_search_query'}
   | {step: 'awaiting_chat_reply'; chatId: string}
+  | {
+      step: 'awaiting_new_chat';
+      chatId: string;
+      productId: string;
+      productTitle: string;
+      sellerUid: string;
+      sellerName: string;
+    }
   | {
       step: 'checkout_name' | 'checkout_phone' | 'checkout_city' | 'checkout_address' | 'checkout_payment';
       fullName?: string;
@@ -123,6 +133,87 @@ export function sanitizeLogText(input: unknown): string {
   return msg.replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]');
 }
 
+export interface ValidatedTelegramWebAppUser {
+  id: string;
+  firstName?: string;
+  lastName?: string;
+  username?: string;
+}
+
+/**
+ * Cryptographically validates Telegram.WebApp.initData using HMAC-SHA256
+ * with key = HMAC_SHA256("WebAppData", botToken) and enforces a 24h auth_date TTL.
+ */
+export function validateTelegramWebAppInitData(
+  initDataRaw: string,
+  overrideBotToken?: string,
+): {valid: true; user: ValidatedTelegramWebAppUser} | {valid: false; error: string} {
+  const botToken = String(overrideBotToken || process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  if (!botToken) {
+    return {valid: false, error: 'Bot token is not configured'};
+  }
+  const clean = String(initDataRaw || '').trim();
+  if (!clean) {
+    return {valid: false, error: 'Missing initData'};
+  }
+
+  const params = new URLSearchParams(clean);
+  const providedHash = params.get('hash') || '';
+  if (!/^[a-f0-9]{64}$/i.test(providedHash)) {
+    return {valid: false, error: 'Invalid initData hash format'};
+  }
+
+  const authDateSec = Number(params.get('auth_date') || 0);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(authDateSec) || authDateSec <= 0 || nowSec - authDateSec > 86_400) {
+    return {valid: false, error: 'Expired initData auth_date'};
+  }
+
+  const pairs: string[] = [];
+  params.forEach((value, key) => {
+    if (key !== 'hash') {
+      pairs.push(`${key}=${value}`);
+    }
+  });
+  pairs.sort((a, b) => a.localeCompare(b));
+  const dataCheckString = pairs.join('\n');
+
+  const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+  const computedHex = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
+
+  if (!timingSafeEqualStr(computedHex.toLowerCase(), providedHash.toLowerCase())) {
+    return {valid: false, error: 'Invalid initData signature'};
+  }
+
+  const userJson = params.get('user');
+  if (!userJson) {
+    return {valid: false, error: 'Missing Telegram user in initData'};
+  }
+
+  try {
+    const parsed = JSON.parse(userJson) as {
+      id?: number | string;
+      first_name?: string;
+      last_name?: string;
+      username?: string;
+    };
+    if (!parsed || parsed.id === undefined || parsed.id === null) {
+      return {valid: false, error: 'Invalid Telegram user id'};
+    }
+    return {
+      valid: true,
+      user: {
+        id: String(parsed.id),
+        firstName: typeof parsed.first_name === 'string' ? parsed.first_name : undefined,
+        lastName: typeof parsed.last_name === 'string' ? parsed.last_name : undefined,
+        username: typeof parsed.username === 'string' ? parsed.username : undefined,
+      },
+    };
+  } catch {
+    return {valid: false, error: 'Malformed user payload'};
+  }
+}
+
 export function timingSafeEqualStr(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8');
   const bufB = Buffer.from(b, 'utf8');
@@ -203,9 +294,22 @@ function trackEventKey(key: string): boolean {
   return true;
 }
 
+function buildBotBackendHttpsUrl(relativePath: string): string | null {
+  const {publicUrl} = getEnvConfig();
+  if (!publicUrl || !publicUrl.startsWith('https://')) {
+    return null;
+  }
+  const clean = relativePath.startsWith('/') ? relativePath : `/${relativePath}`;
+  return `${publicUrl}${clean}`;
+}
+
 function listingStatusBadge(p: FirestoreProduct): {icon: string; label: string} {
   if (p.status === 'unpublished') {
-    return {icon: '🔴', label: 'Снято администратором'};
+    return {icon: '🔴', label: 'Снято с публикации'};
+  }
+  const expired = p.expiresAt ? Date.parse(p.expiresAt) <= Date.now() : false;
+  if (p.status === 'archived' || expired || (p.is_active && p.stock <= 0)) {
+    return {icon: '🗃', label: 'Перенесено в архив'};
   }
   if (p.is_active) {
     return {icon: '🟢', label: 'Опубликовано'};
@@ -225,20 +329,25 @@ function buildMainMenuKeyboard(linked: TelegramLinkRecord | null): InlineKeyboar
     .text('🛍 Каталог', 'cat:menu')
     .text('🔍 Поиск', 'search:prompt')
     .row()
+    .text('📋 Мои заказы', 'orders:list:0')
+    .text('🛒 Корзина', 'cart:view')
+    .row()
     .text('📦 Мои объявления', 'mylist:0')
     .text('❤️ Избранное', 'fav:list:0')
     .row()
-    .text('🛒 Корзина', 'cart:view');
+    .text('💬 Связь с продавцом', 'chats:list:0')
+    .text(linked ? '👤 Личный кабинет' : '🔗 Личный кабинет', 'profile:menu');
 
-  if (linked) {
-    kb.text('🔗 Аккаунт привязан', 'auth:menu');
-  } else {
-    kb.text('🔗 Привязать аккаунт', 'auth:menu');
-  }
-
+  const webAppUrl = buildBotBackendHttpsUrl('/tg-app');
   const siteUrl = buildPublicHttpsUrl('/');
-  if (siteUrl) {
-    kb.row().url('🌐 Открыть сайт MyBazar', siteUrl);
+  if (webAppUrl || siteUrl) {
+    kb.row();
+    if (webAppUrl) {
+      kb.webApp('📱 MyBazar App', webAppUrl);
+    }
+    if (siteUrl) {
+      kb.url('🌐 Сайт MyBazar', siteUrl);
+    }
   }
   return kb;
 }
@@ -538,8 +647,11 @@ async function showProductCard(
   addUrlButton(kb, '🌐 Открыть на сайте', `/product/${product.id}`);
   kb.row()
     .text('🛒 В корзину', encodeCallbackId('ca', product.id))
-    .text(isFav ? '💔 Из избранного' : '❤️ В избранное', encodeCallbackId('ft', product.id))
-    .row()
+    .text(isFav ? '💔 Из избранного' : '❤️ В избранное', encodeCallbackId('ft', product.id));
+  if (product.sellerUid) {
+    kb.row().text('💬 Написать продавцу', encodeCallbackId('cs', product.id));
+  }
+  kb.row()
     .text('◀️ Назад', resolvedBack)
     .text('🏠 Главное меню', 'menu:home');
 
@@ -598,7 +710,7 @@ async function showMyListings(ctx: Context, chatId: string, page = 0): Promise<v
         : '';
     lines.push(
       `${num}. <b>${escapeHtml(item.title)}</b> — ${formatUzs(item.price)}\n` +
-        `   ${st.icon} ${st.label}${reasonLine}`,
+        `   ${st.icon} ${st.label} • Остаток: <b>${item.stock} шт.</b>${reasonLine}`,
     );
     kb.text(`${st.icon} ${item.title.slice(0, 26)}`, encodeCallbackId('ml', item.id)).row();
   });
@@ -610,10 +722,196 @@ async function showMyListings(ctx: Context, chatId: string, page = 0): Promise<v
     kb.row();
   }
 
-  addUrlButton(kb, '✏️ Управлять на сайте', '/my-listings');
-  kb.row().text('🏠 Главное меню', 'menu:home');
+  kb.text('📊 Проверить остатки', 'mylist:stock');
+  addUrlButton(kb, '✏️ На сайте', '/my-listings');
+  kb.row().text('👤 Личный кабинет', 'profile:menu').text('🏠 Главное меню', 'menu:home');
 
   await safeEditOrReply(ctx, lines.join('\n'), {parse_mode: 'HTML', reply_markup: kb});
+}
+
+async function showSellerStockCheck(ctx: Context, chatId: string): Promise<void> {
+  const link = await requireLinkedAccount(ctx, chatId);
+  if (!link) return;
+
+  const listings = await listSellerProducts(link.uid);
+  const kb = new InlineKeyboard();
+
+  if (listings.length === 0) {
+    addUrlButton(kb, '➕ Подать объявление', '/sell');
+    kb.row().text('◀️ Мои объявления', 'mylist:0').text('🏠 Главное меню', 'menu:home');
+    await safeEditOrReply(ctx, '📊 <b>Проверка остатков</b>\n\nОбъявлений пока нет.', {
+      parse_mode: 'HTML',
+      reply_markup: kb,
+    });
+    return;
+  }
+
+  const lines = [`📊 <b>Остатки по вашим объявлениям (${listings.length})</b>`, ''];
+  listings.slice(0, 15).forEach((item, idx) => {
+    const st = listingStatusBadge(item);
+    const stockBadge = item.stock <= 0 ? '⚠️ 0 шт. (закончился)' : `${item.stock} шт.`;
+    lines.push(
+      `${idx + 1}. ${st.icon} <b>${escapeHtml(item.title)}</b> — <b>${stockBadge}</b> (${formatUzs(item.price)})`,
+    );
+  });
+
+  addUrlButton(kb, '✏️ Обновить остатки на сайте', '/my-listings');
+  kb.row().text('◀️ Назад к объявлениям', 'mylist:0').text('🏠 Главное меню', 'menu:home');
+
+  await safeEditOrReply(ctx, lines.join('\n'), {parse_mode: 'HTML', reply_markup: kb});
+}
+
+async function showOrdersList(ctx: Context, chatId: string, page = 0): Promise<void> {
+  const link = await requireLinkedAccount(ctx, chatId);
+  if (!link) return;
+
+  const orders = await listBuyerOrders(link.uid);
+  const kb = new InlineKeyboard();
+
+  if (orders.length === 0) {
+    kb.text('🛍 Перейти в каталог', 'cat:menu').row();
+    const webAppUrl = buildBotBackendHttpsUrl('/tg-app');
+    if (webAppUrl) kb.webApp('📱 Открыть MyBazar App', webAppUrl).row();
+    kb.text('👤 Личный кабинет', 'profile:menu').text('🏠 Главное меню', 'menu:home');
+    await safeEditOrReply(
+      ctx,
+      '📋 <b>Мои заказы</b>\n\nУ вас пока нет оформленных заказов.',
+      {parse_mode: 'HTML', reply_markup: kb},
+    );
+    return;
+  }
+
+  const totalPages = Math.max(1, Math.ceil(orders.length / PAGE_SIZE));
+  const safePage = Math.min(Math.max(0, page), totalPages - 1);
+  const slice = orders.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+
+  const lines = [`📋 <b>Мои заказы (${orders.length})</b>`, ''];
+  slice.forEach((ord, idx) => {
+    const num = safePage * PAGE_SIZE + idx + 1;
+    const dateStr = ord.createdAt
+      ? new Date(ord.createdAt).toLocaleDateString('ru-RU')
+      : '';
+    lines.push(
+      `${num}. <code>${escapeHtml(ord.orderNumber)}</code> — <b>${formatUzs(ord.total)}</b>\n` +
+        `   🟢 ${escapeHtml(ord.status === 'confirmed' ? 'Подтверждён' : ord.status)}${dateStr ? ` • ${dateStr}` : ''}`,
+    );
+    kb.text(`📦 Заказ ${ord.orderNumber}`, encodeCallbackId('ov', ord.orderNumber)).row();
+  });
+
+  if (totalPages > 1) {
+    if (safePage > 0) kb.text('⬅️', `orders:list:${safePage - 1}`);
+    kb.text(`${safePage + 1}/${totalPages}`, 'noop');
+    if (safePage < totalPages - 1) kb.text('➡️', `orders:list:${safePage + 1}`);
+    kb.row();
+  }
+
+  kb.text('👤 Личный кабинет', 'profile:menu').text('🏠 Главное меню', 'menu:home');
+  await safeEditOrReply(ctx, lines.join('\n'), {parse_mode: 'HTML', reply_markup: kb});
+}
+
+async function showOrderDetail(ctx: Context, chatId: string, orderNumber: string): Promise<void> {
+  const link = await requireLinkedAccount(ctx, chatId);
+  if (!link) return;
+
+  const orders = await listBuyerOrders(link.uid);
+  const order = orders.find((o) => o.orderNumber === orderNumber || o.id === orderNumber);
+  const kb = new InlineKeyboard()
+    .text('◀️ К заказам', 'orders:list:0')
+    .text('🏠 Главное меню', 'menu:home');
+
+  if (!order) {
+    await safeEditOrReply(ctx, '❌ Заказ не найден.', {reply_markup: kb});
+    return;
+  }
+
+  const text = ['📋 <b>Детали заказа</b>', '', ...formatOrderSummaryLines(order)].join('\n');
+  await safeEditOrReply(ctx, text, {parse_mode: 'HTML', reply_markup: kb});
+}
+
+async function showChatsList(ctx: Context, chatId: string, page = 0): Promise<void> {
+  const link = await requireLinkedAccount(ctx, chatId);
+  if (!link) return;
+
+  const chats = await listUserChats(link.uid);
+  const kb = new InlineKeyboard();
+
+  if (chats.length === 0) {
+    kb.text('🛍 Выбрать товар в каталоге', 'cat:menu').row();
+    addUrlButton(kb, '💬 Открыть чаты на сайте', '/chat');
+    kb.row().text('🏠 Главное меню', 'menu:home');
+    await safeEditOrReply(
+      ctx,
+      '💬 <b>Связь с продавцом</b>\n\nУ вас пока нет активных диалогов.\nОткройте любой товар в каталоге и нажмите <b>«💬 Написать продавцу»</b>!',
+      {parse_mode: 'HTML', reply_markup: kb},
+    );
+    return;
+  }
+
+  const totalPages = Math.max(1, Math.ceil(chats.length / PAGE_SIZE));
+  const safePage = Math.min(Math.max(0, page), totalPages - 1);
+  const slice = chats.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+
+  const lines = [`💬 <b>Связь с продавцами и покупателями (${chats.length})</b>`, ''];
+  slice.forEach((c, idx) => {
+    const num = safePage * PAGE_SIZE + idx + 1;
+    const partnerName = c.buyerUid === link.uid ? c.sellerName : c.buyerName;
+    lines.push(
+      `${num}. <b>${escapeHtml(partnerName)}</b> — ${escapeHtml(c.lastProductTitle)}\n` +
+        `   <i>«${escapeHtml(c.lastMessage.slice(0, 70))}»</i>`,
+    );
+    kb.text(`💬 Ответить: ${partnerName.slice(0, 18)}`, encodeCallbackId('cr', c.id)).row();
+  });
+
+  if (totalPages > 1) {
+    if (safePage > 0) kb.text('⬅️', `chats:list:${safePage - 1}`);
+    kb.text(`${safePage + 1}/${totalPages}`, 'noop');
+    if (safePage < totalPages - 1) kb.text('➡️', `chats:list:${safePage + 1}`);
+    kb.row();
+  }
+
+  addUrlButton(kb, '🌐 Все чаты на сайте', '/chat');
+  kb.row().text('👤 Личный кабинет', 'profile:menu').text('🏠 Главное меню', 'menu:home');
+  await safeEditOrReply(ctx, lines.join('\n'), {parse_mode: 'HTML', reply_markup: kb});
+}
+
+async function showProfileMenu(ctx: Context, chatId: string): Promise<void> {
+  const link = await getTelegramLinkByChatId(chatId);
+  const kb = new InlineKeyboard()
+    .text('📋 Мои заказы', 'orders:list:0')
+    .text('🛒 Корзина', 'cart:view')
+    .row()
+    .text('📦 Мои объявления', 'mylist:0')
+    .text('📊 Остатки', 'mylist:stock')
+    .row()
+    .text('❤️ Избранное', 'fav:list:0')
+    .text('💬 Чаты', 'chats:list:0')
+    .row()
+    .text(link ? '🔗 Аккаунт привязан' : '🔗 Привязать аккаунт', 'auth:menu');
+
+  const webAppUrl = buildBotBackendHttpsUrl('/tg-app');
+  if (webAppUrl) {
+    kb.webApp('📱 MyBazar App', webAppUrl);
+  }
+  kb.row().text('🏠 Главное меню', 'menu:home');
+
+  const text = link
+    ? [
+        '👤 <b>Личный кабинет MyBazar</b>',
+        '',
+        `✅ Профиль: <b>${escapeHtml(link.displayName || 'Пользователь MyBazar')}</b>`,
+        `🆔 UID: <code>${escapeHtml(link.uid)}</code>`,
+        '🔔 Push-уведомления (заказы, чаты, модерация): <b>ВКЛЮЧЕНЫ</b>',
+        '',
+        'Выберите нужный раздел:',
+      ].join('\n')
+    : [
+        '👤 <b>Личный кабинет MyBazar</b>',
+        '',
+        '⚠️ Аккаунт MyBazar ещё не привязан к Telegram.',
+        'Нажмите <b>«🔗 Привязать аккаунт»</b> или откройте <b>«📱 MyBazar App»</b> для входа в 1 клик.',
+      ].join('\n');
+
+  await safeEditOrReply(ctx, text, {parse_mode: 'HTML', reply_markup: kb});
 }
 
 async function showMyListingDetail(
@@ -1053,6 +1351,11 @@ export class MyBazarTelegramService {
           return;
         }
 
+        if (data === 'mylist:stock') {
+          await showSellerStockCheck(ctx, chatId);
+          return;
+        }
+
         if (data.startsWith('mylist:')) {
           const page = Number(data.split(':')[1] || 0);
           await showMyListings(ctx, chatId, page);
@@ -1335,6 +1638,61 @@ export class MyBazarTelegramService {
           return;
         }
 
+        if (data === 'profile:menu') {
+          await showProfileMenu(ctx, chatId);
+          return;
+        }
+
+        if (data.startsWith('orders:list:')) {
+          const page = Number(data.slice('orders:list:'.length) || 0);
+          await showOrdersList(ctx, chatId, page);
+          return;
+        }
+
+        if (data.startsWith('ov:')) {
+          const ordNum = decodeCallbackId('ov', data.slice(3));
+          await showOrderDetail(ctx, chatId, ordNum);
+          return;
+        }
+
+        if (data.startsWith('chats:list:')) {
+          const page = Number(data.slice('chats:list:'.length) || 0);
+          await showChatsList(ctx, chatId, page);
+          return;
+        }
+
+        if (data.startsWith('cs:')) {
+          const link = await requireLinkedAccount(ctx, chatId);
+          if (!link) return;
+          const productId = decodeCallbackId('cs', data.slice(3));
+          const product = await getProductById(productId);
+          if (!product || !product.sellerUid) {
+            await ctx.reply('⚠️ Не удалось определить продавца для этого товара.');
+            return;
+          }
+          const directChatId = buildDirectChatId(link.uid, product.sellerUid);
+          setChatState(chatId, {
+            step: 'awaiting_new_chat',
+            chatId: directChatId,
+            productId: product.id,
+            productTitle: product.title,
+            sellerUid: product.sellerUid,
+            sellerName: product.sellerName,
+          });
+          const kb = new InlineKeyboard();
+          addUrlButton(
+            kb,
+            '🌐 Открыть чат на сайте',
+            `/chat?sellerUid=${encodeURIComponent(product.sellerUid)}&productId=${encodeURIComponent(product.id)}`,
+          );
+          kb.row().text('🏠 Главное меню', 'menu:home');
+          await ctx.reply(
+            `💬 <b>Сообщение продавцу (${escapeHtml(product.sellerName)})</b>\nТовар: <i>${escapeHtml(product.title)}</i>\n\nНапишите ваш вопрос — продавец получит мгновенное уведомление:`,
+            {parse_mode: 'HTML', reply_markup: kb},
+          );
+          return;
+        }
+
         if (data.startsWith('cr:') || data.startsWith('chat:reply:')) {
           const link = await requireLinkedAccount(ctx, chatId);
           if (!link) return;
@@ -1402,7 +1760,7 @@ export class MyBazarTelegramService {
           return;
         }
 
-        if (st?.step === 'awaiting_chat_reply') {
+        if (st?.step === 'awaiting_chat_reply' || st?.step === 'awaiting_new_chat') {
           const link = await requireLinkedAccount(ctx, chatId);
           if (!link) return;
           clearChatState(chatId);
@@ -1410,6 +1768,16 @@ export class MyBazarTelegramService {
             chatId: st.chatId,
             senderUid: link.uid,
             text,
+            fallbackProduct:
+              st.step === 'awaiting_new_chat'
+                ? {
+                    productId: st.productId,
+                    productTitle: st.productTitle,
+                    sellerUid: st.sellerUid,
+                    sellerName: st.sellerName,
+                    senderName: link.displayName || ctx.from?.first_name,
+                  }
+                : undefined,
           });
           if (!sent) {
             await ctx.reply('⚠️ Не удалось отправить сообщение в этот чат.');
@@ -1417,8 +1785,13 @@ export class MyBazarTelegramService {
           }
           const kb = new InlineKeyboard();
           addUrlButton(kb, '🌐 Открыть чат на сайте', `/chat?chatId=${encodeURIComponent(st.chatId)}`);
-          kb.row().text('🏠 Главное меню', 'menu:home');
-          await ctx.reply('✅ Сообщение отправлено собеседнику.', {reply_markup: kb});
+          kb.row().text('💬 Все чаты', 'chats:list:0').text('🏠 Главное меню', 'menu:home');
+          await ctx.reply(
+            sent.storedInFirestore
+              ? '✅ Сообщение отправлено и сохранено в чат MyBazar.'
+              : '✅ Уведомление с вашим вопросом отправлено продавцу в Telegram!',
+            {reply_markup: kb},
+          );
           if (sent.recipientUid && sent.recipientUid !== link.uid) {
             await this.sendChatNotification({
               chatId: st.chatId,
@@ -1605,7 +1978,7 @@ export class MyBazarTelegramService {
     productId: string;
     sellerUid: string;
     title: string;
-    action: 'approve' | 'unpublish' | 'restore' | 'reject';
+    action: 'approve' | 'unpublish' | 'restore' | 'reject' | 'archive';
     reason?: string;
   }): Promise<boolean> {
     if (!this.bot) return false;
@@ -1617,13 +1990,22 @@ export class MyBazarTelegramService {
 
     if (params.action === 'approve' || params.action === 'restore') {
       text = [
-        '🟢 <b>Объявление прошло модерацию!</b>',
+        '🟢 <b>Ваше объявление одобрено и опубликовано!</b>',
         '',
         `📦 Товар: <b>${escapeHtml(params.title)}</b>`,
         'Статус: 🟢 Опубликовано (на витрине)',
       ].join('\n');
       addUrlButton(kb, '🌐 Открыть на сайте', `/product/${params.productId}`);
-      kb.row().text('📦 Мои объявления', 'mylist:0').text('🏠 Главное меню', 'menu:home');
+      kb.row().text('📦 Мои объявления', 'mylist:0').text('📊 Остатки', 'mylist:stock');
+    } else if (params.action === 'archive') {
+      text = [
+        '🗃 <b>Ваше объявление перенесено в архив</b>',
+        '',
+        `📦 Товар: <b>${escapeHtml(params.title)}</b>`,
+        params.reason ? `Причина: ${escapeHtml(params.reason)}` : 'Причина: истёк срок размещения или нулевой остаток.',
+      ].join('\n');
+      addUrlButton(kb, '✏️ Продлить на сайте', '/my-listings');
+      kb.row().text('📊 Остатки', 'mylist:stock').text('🏠 Главное меню', 'menu:home');
     } else if (params.action === 'unpublish') {
       text = [
         '🔴 <b>Объявление снято администратором</b>',

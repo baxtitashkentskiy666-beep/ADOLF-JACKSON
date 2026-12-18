@@ -8,6 +8,7 @@ import {
   findOrderByNumber,
   getFirestoreDoc,
   getProductById,
+  getTelegramLinkByChatId,
   getTelegramLinkByUid,
   getUserCart,
   getUserFavoriteProductIds,
@@ -15,17 +16,28 @@ import {
   invalidateProductCache,
   isCallerAdmin,
   isProductAvailableForSale,
+  listActiveCatalogProducts,
+  listBuyerOrders,
   listRecentOrdersForMonitor,
+  listSellerProducts,
+  listUserChats,
+  recordChatPreview,
   removeTelegramLinkByUid,
+  saveOrderRecord,
   saveSellerListingsSnapshot,
   saveTelegramLink,
   saveUserCart,
+  saveUserChatsSnapshot,
   setUserFavoriteProductIds,
   verifyFirebaseIdToken,
   warmCatalogCache,
   type VerifiedFirebaseUser,
 } from './src/server/firestoreAdmin';
-import {MyBazarTelegramService, sanitizeLogText} from './src/server/telegramBot';
+import {
+  MyBazarTelegramService,
+  sanitizeLogText,
+  validateTelegramWebAppInitData,
+} from './src/server/telegramBot';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION =
@@ -386,6 +398,129 @@ async function startServer() {
     }
   });
 
+  app.post('/api/bot/chats-sync', async (req, res) => {
+    const auth = await authenticateFirebaseRequest(req, res);
+    if (!auth) return;
+
+    const rawChats = Array.isArray(req.body?.chats)
+      ? (req.body.chats as Array<Record<string, unknown>>)
+      : null;
+    if (!rawChats) {
+      return res.status(400).json({error: 'Invalid chats'});
+    }
+
+    try {
+      const clean = rawChats
+        .filter((c) => c && typeof c === 'object' && typeof c.id === 'string' && c.id.trim())
+        .slice(0, 40)
+        .map((c) => ({
+          id: String(c.id).trim().slice(0, 128),
+          buyerUid: typeof c.buyerUid === 'string' ? c.buyerUid : '',
+          buyerName: typeof c.buyerName === 'string' ? c.buyerName.slice(0, 100) : 'Покупатель',
+          sellerUid: typeof c.sellerUid === 'string' ? c.sellerUid : '',
+          sellerName: typeof c.sellerName === 'string' ? c.sellerName.slice(0, 100) : 'Продавец',
+          lastProductId: typeof c.lastProductId === 'string' ? c.lastProductId : '',
+          lastProductTitle:
+            typeof c.lastProductTitle === 'string' ? c.lastProductTitle.slice(0, 140) : 'Товар',
+          lastMessage: typeof c.lastMessage === 'string' ? c.lastMessage.slice(0, 600) : '',
+          lastMessageAt:
+            typeof c.lastMessageAt === 'string' ? c.lastMessageAt : new Date().toISOString(),
+        }));
+      saveUserChatsSnapshot(auth.user.uid, clean);
+      return res.json({ok: true});
+    } catch (err) {
+      console.error('Bot chats-sync error:', sanitizeLogText(err));
+      return res.status(500).json({error: 'Failed to sync chats'});
+    }
+  });
+
+  // --- Telegram Web App (Mini App) endpoints with HMAC-SHA256 initData validation ---
+
+  app.post('/api/bot/webapp/verify', async (req, res) => {
+    const initData = typeof req.body?.initData === 'string' ? req.body.initData : '';
+    const verified = validateTelegramWebAppInitData(initData);
+    if (!verified.valid) {
+      return res.status(401).json({error: verified.error});
+    }
+
+    try {
+      const link = await getTelegramLinkByChatId(verified.user.id);
+      const catalog = await listActiveCatalogProducts(50).catch(() => []);
+      if (!link) {
+        return res.json({
+          telegramUser: verified.user,
+          linked: false,
+          catalog,
+          orders: [],
+          chats: [],
+          listings: [],
+          favorites: [],
+          cart: [],
+        });
+      }
+
+      const [orders, chats, listings, favorites, cart] = await Promise.all([
+        listBuyerOrders(link.uid),
+        listUserChats(link.uid),
+        listSellerProducts(link.uid),
+        getUserFavoriteProductIds(link.uid),
+        getUserCart(link.uid),
+      ]);
+
+      return res.json({
+        telegramUser: verified.user,
+        linked: true,
+        profile: {
+          uid: link.uid,
+          displayName: link.displayName || verified.user.firstName || 'Пользователь MyBazar',
+          linkedAt: link.linkedAt,
+        },
+        catalog,
+        orders,
+        chats,
+        listings,
+        favorites,
+        cart,
+      });
+    } catch (err) {
+      console.error('WebApp verify error:', sanitizeLogText(err));
+      return res.status(500).json({error: 'Failed to verify WebApp session'});
+    }
+  });
+
+  app.post('/api/bot/webapp/link', async (req, res) => {
+    const auth = await authenticateFirebaseRequest(req, res);
+    if (!auth) return;
+
+    const initData = typeof req.body?.initData === 'string' ? req.body.initData : '';
+    const verified = validateTelegramWebAppInitData(initData);
+    if (!verified.valid) {
+      return res.status(401).json({error: verified.error});
+    }
+
+    try {
+      const displayName =
+        typeof req.body?.displayName === 'string' && req.body.displayName.trim()
+          ? req.body.displayName.trim().slice(0, 100)
+          : auth.user.email?.split('@')[0] || verified.user.firstName || 'Пользователь';
+
+      await saveTelegramLink({
+        chatId: verified.user.id,
+        uid: auth.user.uid,
+        telegramUsername: verified.user.username,
+        telegramFirstName: verified.user.firstName,
+        displayName,
+        linkedAt: new Date().toISOString(),
+      });
+
+      await telegram.sendWelcomeAfterWebLink(verified.user.id, displayName);
+      return res.json({linked: true, uid: auth.user.uid, chatId: verified.user.id});
+    } catch (err) {
+      console.error('WebApp link error:', sanitizeLogText(err));
+      return res.status(500).json({error: 'Failed to link WebApp account'});
+    }
+  });
+
   // --- Event push notifications ---
 
   app.post('/api/bot/events/chat', async (req, res) => {
@@ -427,6 +562,24 @@ async function startServer() {
         typeof chatDoc.data.sellerUid === 'string' ? chatDoc.data.sellerUid : '';
       const recipientUid = auth.user.uid === buyerUid ? sellerUid : buyerUid;
 
+      recordChatPreview({
+        id: chatId,
+        buyerUid,
+        buyerName:
+          typeof chatDoc.data.buyerName === 'string' ? chatDoc.data.buyerName : 'Покупатель',
+        sellerUid,
+        sellerName:
+          typeof chatDoc.data.sellerName === 'string' ? chatDoc.data.sellerName : 'Продавец',
+        lastProductId:
+          typeof chatDoc.data.lastProductId === 'string' ? chatDoc.data.lastProductId : '',
+        lastProductTitle:
+          typeof chatDoc.data.lastProductTitle === 'string'
+            ? chatDoc.data.lastProductTitle
+            : 'Товар',
+        lastMessage: typeof msgDoc.data.text === 'string' ? msgDoc.data.text.slice(0, 600) : '',
+        lastMessageAt: new Date().toISOString(),
+      });
+
       if (!recipientUid || recipientUid === auth.user.uid) {
         return res.json({ok: true, notified: false});
       }
@@ -459,7 +612,7 @@ async function startServer() {
     const action = req.body?.action;
     if (
       !productId ||
-      !['approve', 'unpublish', 'restore', 'reject'].includes(String(action))
+      !['approve', 'unpublish', 'restore', 'reject', 'archive'].includes(String(action))
     ) {
       return res.status(400).json({error: 'Invalid moderation payload'});
     }
@@ -490,7 +643,7 @@ async function startServer() {
         productId,
         sellerUid,
         title,
-        action: action as 'approve' | 'unpublish' | 'restore' | 'reject',
+        action: action as 'approve' | 'unpublish' | 'restore' | 'reject' | 'archive',
         reason,
       });
 
@@ -527,6 +680,7 @@ async function startServer() {
         }
       }
 
+      saveOrderRecord(result.order);
       const report = await telegram.sendOrderNotifications(result.order, undefined, auth.idToken);
       invalidateProductCache();
       console.log(
