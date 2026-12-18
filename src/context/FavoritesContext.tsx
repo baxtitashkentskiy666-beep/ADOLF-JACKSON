@@ -166,6 +166,40 @@ export function FavoritesProvider({children}: {children: ReactNode}) {
 
       setFavoriteIds(loadedIds);
       favoriteIdsRef.current = loadedIds;
+
+      // Best-effort bidirectional sync with Telegram companion bot
+      void (async () => {
+        try {
+          const idToken = await user.getIdToken();
+          const res = await fetch('/api/bot/favorites', {
+            headers: {Authorization: `Bearer ${idToken}`},
+          });
+          if (res.ok) {
+            const botData = (await res.json()) as {productIds?: string[]};
+            const botIds = Array.isArray(botData.productIds) ? botData.productIds : [];
+            const missingInFirestore = botIds.filter((id) => !loadedIds.includes(id));
+            if (missingInFirestore.length > 0) {
+              const merged = [...missingInFirestore, ...loadedIds];
+              setFavoriteIds(merged);
+              favoriteIdsRef.current = merged;
+              await Promise.all(
+                missingInFirestore.map((pid) => addFavoriteRemote(user.uid, pid).catch(() => {})),
+              );
+              loadedIds = merged;
+            }
+          }
+          await fetch('/api/bot/favorites', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({productIds: loadedIds}),
+          });
+        } catch {
+          // Non-blocking bot sync
+        }
+      })();
     } catch {
       showError('Не удалось загрузить список избранных товаров.');
     } finally {
@@ -203,6 +237,21 @@ export function FavoritesProvider({children}: {children: ReactNode}) {
         } else {
           await addFavoriteRemote(user.uid, productId);
         }
+        void (async () => {
+          try {
+            const idToken = await user.getIdToken();
+            await fetch('/api/bot/favorites', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({productIds: optimisticIds}),
+            });
+          } catch {
+            // Non-blocking bot sync
+          }
+        })();
       } catch {
         // Roll back optimistic state on server failure
         setFavoriteIds((current) => {

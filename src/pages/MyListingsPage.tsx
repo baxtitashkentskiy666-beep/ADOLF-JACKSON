@@ -319,6 +319,39 @@ export function MyListingsPage() {
           return tB - tA;
         });
       setListings(loaded);
+      void (async () => {
+        try {
+          const idToken = await user.getIdToken();
+          await fetch('/api/bot/seller-listings', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              products: loaded.map((p) => ({
+                id: p.id,
+                title: p.title,
+                price: p.price,
+                categoryId: p.categoryId,
+                categoryName: p.categoryName,
+                imageUrl: p.imageUrl,
+                description: p.description,
+                sellerName: p.sellerName,
+                stock: p.stock,
+                condition: p.condition,
+                is_active: p.is_active,
+                status: p.status,
+                unpublishReason: p.unpublishReason,
+                createdAt: p.createdAt,
+                expiresAt: p.expiresAt,
+              })),
+            }),
+          });
+        } catch {
+          // Non-blocking seller listings snapshot sync for Telegram bot
+        }
+      })();
     } catch (err) {
       setError('Не удалось загрузить ваши объявления');
       try {

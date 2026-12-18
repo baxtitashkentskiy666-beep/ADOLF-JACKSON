@@ -10,11 +10,14 @@ import {
   getProductById,
   getTelegramLinkByUid,
   getUserCart,
+  getUserFavoriteProductIds,
   isCallerAdmin,
   isProductAvailableForSale,
   removeTelegramLinkByUid,
+  saveSellerListingsSnapshot,
   saveTelegramLink,
   saveUserCart,
+  setUserFavoriteProductIds,
   verifyFirebaseIdToken,
   type VerifiedFirebaseUser,
 } from './src/server/firestoreAdmin';
@@ -268,6 +271,95 @@ async function startServer() {
     } catch (err) {
       console.error('Bot cart POST error:', sanitizeLogText(err));
       return res.status(500).json({error: 'Failed to sync cart'});
+    }
+  });
+
+  // --- Favorites & Seller listings sync ---
+
+  app.get('/api/bot/favorites', async (req, res) => {
+    const auth = await authenticateFirebaseRequest(req, res);
+    if (!auth) return;
+
+    try {
+      const productIds = await getUserFavoriteProductIds(auth.user.uid);
+      return res.json({productIds});
+    } catch (err) {
+      console.error('Bot favorites GET error:', sanitizeLogText(err));
+      return res.status(500).json({error: 'Failed to load synced favorites'});
+    }
+  });
+
+  app.post('/api/bot/favorites', async (req, res) => {
+    const auth = await authenticateFirebaseRequest(req, res);
+    if (!auth) return;
+
+    const rawIds = Array.isArray(req.body?.productIds) ? (req.body.productIds as unknown[]) : null;
+    if (!rawIds) {
+      return res.status(400).json({error: 'Invalid productIds'});
+    }
+
+    try {
+      const clean = rawIds
+        .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
+        .slice(0, 200)
+        .map((id) => id.trim());
+      await setUserFavoriteProductIds(auth.user.uid, clean);
+      return res.json({ok: true});
+    } catch (err) {
+      console.error('Bot favorites POST error:', sanitizeLogText(err));
+      return res.status(500).json({error: 'Failed to sync favorites'});
+    }
+  });
+
+  app.post('/api/bot/seller-listings', async (req, res) => {
+    const auth = await authenticateFirebaseRequest(req, res);
+    if (!auth) return;
+
+    const rawProducts = Array.isArray(req.body?.products)
+      ? (req.body.products as Array<Record<string, unknown>>)
+      : null;
+    if (!rawProducts) {
+      return res.status(400).json({error: 'Invalid products'});
+    }
+
+    try {
+      const clean = rawProducts
+        .filter((p) => p && typeof p === 'object' && typeof p.id === 'string' && p.id.trim())
+        .slice(0, 100)
+        .map((p) => ({
+          id: String(p.id).trim(),
+          title: typeof p.title === 'string' ? p.title.slice(0, 120) : '',
+          price: Number(p.price) || 0,
+          currency: 'UZS',
+          categoryId: typeof p.categoryId === 'string' ? p.categoryId : 'other',
+          categoryName: typeof p.categoryName === 'string' ? p.categoryName : 'Прочее',
+          imageUrl:
+            typeof p.imageUrl === 'string' && p.imageUrl.startsWith('https://')
+              ? p.imageUrl.slice(0, 500)
+              : undefined,
+          description: typeof p.description === 'string' ? p.description.slice(0, 3000) : '',
+          sellerName: typeof p.sellerName === 'string' ? p.sellerName.slice(0, 80) : 'Продавец',
+          sellerUid: auth.user.uid,
+          stock: Number(p.stock ?? 0),
+          condition: p.condition === 'used' ? ('used' as const) : ('new' as const),
+          is_active: Boolean(p.is_active),
+          status:
+            p.status === 'pending' || p.status === 'active' || p.status === 'unpublished'
+              ? (p.status as 'pending' | 'active' | 'unpublished')
+              : undefined,
+          unpublishReason:
+            typeof p.unpublishReason === 'string' && p.unpublishReason.trim()
+              ? p.unpublishReason.trim().slice(0, 500)
+              : undefined,
+          createdAt: typeof p.createdAt === 'string' ? p.createdAt : undefined,
+          expiresAt: typeof p.expiresAt === 'string' ? p.expiresAt : undefined,
+        }));
+
+      await saveSellerListingsSnapshot(auth.user.uid, clean);
+      return res.json({ok: true});
+    } catch (err) {
+      console.error('Bot seller-listings POST error:', sanitizeLogText(err));
+      return res.status(500).json({error: 'Failed to sync seller listings'});
     }
   });
 

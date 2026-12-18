@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createRemoteJWKSet, importPKCS8, jwtVerify, SignJWT} from 'jose';
+import {DEFAULT_CATEGORIES} from '../constants/categories';
 
 export interface FirebaseAppletConfig {
   projectId: string;
@@ -427,6 +428,23 @@ export async function runFirestoreQuery(
     }));
 }
 
+const LISTING_LIFETIME_MS = 14 * 24 * 60 * 60 * 1000;
+
+function normalizeCategory(rawId: unknown, rawName: unknown): {categoryId: string; categoryName: string} {
+  const idStr = typeof rawId === 'string' ? rawId.trim().toLowerCase() : '';
+  const nameStr = typeof rawName === 'string' ? rawName.trim().toLowerCase() : '';
+  const matched = DEFAULT_CATEGORIES.find(
+    (c) =>
+      c.id.toLowerCase() === idStr ||
+      c.slug.toLowerCase() === idStr ||
+      c.name.toLowerCase() === nameStr,
+  );
+  if (matched) {
+    return {categoryId: matched.id, categoryName: matched.name};
+  }
+  return {categoryId: 'other', categoryName: 'Прочее'};
+}
+
 export function mapProductDoc(id: string, raw: Record<string, unknown>): FirestoreProduct {
   const rawImg =
     (typeof raw.thumb === 'string' && raw.thumb.trim()) ||
@@ -438,14 +456,24 @@ export function mapProductDoc(id: string, raw: Record<string, unknown>): Firesto
       ? raw.status
       : undefined;
 
+  const {categoryId, categoryName} = normalizeCategory(raw.categoryId, raw.categoryName);
+  const createdAt = typeof raw.createdAt === 'string' ? raw.createdAt : undefined;
+  let expiresAt = typeof raw.expiresAt === 'string' ? raw.expiresAt : undefined;
+  if (!expiresAt && createdAt) {
+    const createdMs = Date.parse(createdAt);
+    if (Number.isFinite(createdMs)) {
+      expiresAt = new Date(createdMs + LISTING_LIFETIME_MS).toISOString();
+    }
+  }
+
   return {
     id: typeof raw.id === 'string' && raw.id ? raw.id : id,
     title: typeof raw.title === 'string' ? raw.title : '',
     price: Number(raw.price) || 0,
     oldPrice: typeof raw.oldPrice === 'number' ? raw.oldPrice : undefined,
     currency: typeof raw.currency === 'string' ? raw.currency : 'UZS',
-    categoryId: typeof raw.categoryId === 'string' ? raw.categoryId : 'other',
-    categoryName: typeof raw.categoryName === 'string' ? raw.categoryName : 'Прочее',
+    categoryId,
+    categoryName,
     imageUrl: rawImg,
     thumb: typeof raw.thumb === 'string' ? raw.thumb : undefined,
     description: typeof raw.description === 'string' ? raw.description : '',
@@ -460,8 +488,8 @@ export function mapProductDoc(id: string, raw: Record<string, unknown>): Firesto
       typeof raw.unpublishReason === 'string' && raw.unpublishReason.trim()
         ? raw.unpublishReason.trim()
         : undefined,
-    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : undefined,
-    expiresAt: typeof raw.expiresAt === 'string' ? raw.expiresAt : undefined,
+    createdAt,
+    expiresAt,
   };
 }
 
@@ -524,10 +552,43 @@ export async function getProductPrimaryPhoto(
   return null;
 }
 
+export async function saveSellerListingsSnapshot(
+  sellerUid: string,
+  products: FirestoreProduct[],
+): Promise<void> {
+  const clean = products
+    .filter((p) => p && typeof p.id === 'string' && p.id.trim())
+    .slice(0, 100)
+    .map((p) => ({
+      ...p,
+      sellerUid,
+      thumb: undefined, // Keep snapshot compact; photos are fetched directly if needed
+      imageUrl: p.imageUrl && p.imageUrl.startsWith('https://') ? p.imageUrl : undefined,
+    }));
+  memorySellerListings.set(sellerUid, clean);
+  persistBotState();
+}
+
 export async function listSellerProducts(sellerUid: string): Promise<FirestoreProduct[]> {
   if (!hasServiceAccount()) {
-    const active = await listActiveCatalogProducts(200);
-    return active.filter((p) => p.sellerUid === sellerUid);
+    const [activeAll, snapshot] = await Promise.all([
+      listActiveCatalogProducts(200).catch((): FirestoreProduct[] => []),
+      Promise.resolve(memorySellerListings.get(sellerUid) || []),
+    ]);
+    const mergedById = new Map<string, FirestoreProduct>();
+    for (const p of snapshot) {
+      mergedById.set(p.id, p);
+    }
+    for (const p of activeAll) {
+      if (p.sellerUid === sellerUid) {
+        mergedById.set(p.id, p);
+      }
+    }
+    return Array.from(mergedById.values()).sort((a, b) => {
+      const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
+      const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
+      return tb - ta;
+    });
   }
   const rows = await runFirestoreQuery({
     from: [{collectionId: 'products'}],
@@ -557,11 +618,17 @@ const BOT_STATE_FILE = path.join(BOT_STATE_DIR, 'telegram-bot-state.json');
 interface PersistedBotState {
   links: TelegramLinkRecord[];
   carts: Array<{uid: string; items: TelegramCartEntry[]}>;
+  favorites?: Array<{uid: string; productIds: string[]}>;
+  sellerListings?: Array<{uid: string; products: FirestoreProduct[]}>;
+  shortRefs?: Array<{key: string; val: string}>;
 }
 
 const memoryLinksByChat = new Map<string, TelegramLinkRecord>();
 const memoryLinksByUid = new Map<string, TelegramLinkRecord>();
 const memoryCarts = new Map<string, TelegramCartEntry[]>();
+const memoryFavorites = new Map<string, string[]>();
+const memorySellerListings = new Map<string, FirestoreProduct[]>();
+const memoryShortRefs = new Map<string, string>();
 const memoryCodes = new Map<
   string,
   {
@@ -595,6 +662,30 @@ function loadPersistedBotState(): void {
         }
       }
     }
+    if (Array.isArray(raw.favorites)) {
+      for (const f of raw.favorites) {
+        if (f && typeof f.uid === 'string' && Array.isArray(f.productIds)) {
+          memoryFavorites.set(
+            f.uid,
+            f.productIds.filter((id): id is string => typeof id === 'string' && Boolean(id)),
+          );
+        }
+      }
+    }
+    if (Array.isArray(raw.sellerListings)) {
+      for (const sl of raw.sellerListings) {
+        if (sl && typeof sl.uid === 'string' && Array.isArray(sl.products)) {
+          memorySellerListings.set(sl.uid, sl.products);
+        }
+      }
+    }
+    if (Array.isArray(raw.shortRefs)) {
+      for (const r of raw.shortRefs) {
+        if (r && typeof r.key === 'string' && typeof r.val === 'string') {
+          memoryShortRefs.set(r.key, r.val);
+        }
+      }
+    }
   } catch {
     // Ignore unreadable fallback state
   }
@@ -603,14 +694,35 @@ function loadPersistedBotState(): void {
 function persistBotState(): void {
   try {
     fs.mkdirSync(BOT_STATE_DIR, {recursive: true});
+    const recentRefs = Array.from(memoryShortRefs.entries()).slice(-1000);
     const payload: PersistedBotState = {
       links: Array.from(memoryLinksByChat.values()),
       carts: Array.from(memoryCarts.entries()).map(([uid, items]) => ({uid, items})),
+      favorites: Array.from(memoryFavorites.entries()).map(([uid, productIds]) => ({uid, productIds})),
+      sellerListings: Array.from(memorySellerListings.entries()).map(([uid, products]) => ({
+        uid,
+        products,
+      })),
+      shortRefs: recentRefs.map(([key, val]) => ({key, val})),
     };
     fs.writeFileSync(BOT_STATE_FILE, JSON.stringify(payload), 'utf8');
   } catch {
     // Ignore disk write issues in read-only environments
   }
+}
+
+export function registerShortRef(prefix: string, value: string): string {
+  const hash = crypto.createHash('sha1').update(`${prefix}:${value}`).digest('base64url').slice(0, 12);
+  const key = `${prefix}:${hash}`;
+  if (memoryShortRefs.get(key) !== value) {
+    memoryShortRefs.set(key, value);
+    persistBotState();
+  }
+  return key;
+}
+
+export function resolveShortRef(key: string): string | null {
+  return memoryShortRefs.get(key) || null;
 }
 
 loadPersistedBotState();
@@ -898,7 +1010,7 @@ export async function consumeBotAuthToken(token: string): Promise<{
 
 export async function getUserFavoriteProductIds(uid: string): Promise<string[]> {
   if (!hasServiceAccount()) {
-    return [];
+    return memoryFavorites.get(uid) || [];
   }
   const rows = await runFirestoreQuery(
     {
@@ -908,14 +1020,29 @@ export async function getUserFavoriteProductIds(uid: string): Promise<string[]> 
     undefined,
     `users/${encodeURIComponent(uid)}`,
   );
-  return rows
+  const ids = rows
     .map((r) => (typeof r.data.productId === 'string' && r.data.productId ? r.data.productId : r.id))
     .filter(Boolean);
+  memoryFavorites.set(uid, ids);
+  return ids;
+}
+
+export async function setUserFavoriteProductIds(uid: string, productIds: string[]): Promise<void> {
+  const clean = Array.from(
+    new Set(productIds.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim())),
+  ).slice(0, 200);
+  memoryFavorites.set(uid, clean);
+  persistBotState();
 }
 
 export async function toggleUserFavorite(uid: string, productId: string): Promise<boolean> {
   if (!hasServiceAccount()) {
-    throw new Error('SERVICE_ACCOUNT_REQUIRED');
+    const current = memoryFavorites.get(uid) || [];
+    const exists = current.includes(productId);
+    const next = exists ? current.filter((id) => id !== productId) : [productId, ...current];
+    memoryFavorites.set(uid, next);
+    persistBotState();
+    return !exists;
   }
   const docPath = `users/${encodeURIComponent(uid)}/favorites/${encodeURIComponent(productId)}`;
   const existing = await getFirestoreDoc(docPath);

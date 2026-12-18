@@ -20,7 +20,9 @@ import {
   isProductAvailableForSale,
   listActiveCatalogProducts,
   listSellerProducts,
+  registerShortRef,
   removeTelegramLinkByChatId,
+  resolveShortRef,
   saveTelegramLink,
   saveUserCart,
   toggleUserFavorite,
@@ -50,7 +52,46 @@ const STANDARD_DELIVERY_FEE = 35_000;
 const MAX_RECENT_EVENTS = 500;
 
 const conversationStates = new Map<string, ConversationState>();
+const lastBackByChat = new Map<string, string>();
+const lastSearchQueryByChat = new Map<string, string>();
+const lastFavPageByChat = new Map<string, number>();
 const recentEventKeys = new Set<string>();
+
+function encodeCallbackId(prefix: string, rawId: string): string {
+  const direct = `${prefix}:${rawId}`;
+  if (Buffer.byteLength(direct, 'utf8') <= 58) {
+    return direct;
+  }
+  return registerShortRef(prefix, rawId);
+}
+
+function decodeCallbackId(prefix: string, value: string): string {
+  const resolved = resolveShortRef(`${prefix}:${value}`) || resolveShortRef(value);
+  return resolved || value;
+}
+
+async function safeEditOrReply(
+  ctx: Context,
+  text: string,
+  extra: {parse_mode?: 'HTML'; reply_markup?: InlineKeyboard},
+): Promise<void> {
+  if (ctx.callbackQuery) {
+    const msg = ctx.callbackQuery.message;
+    const isMediaMessage = Boolean(msg && ('photo' in msg || 'document' in msg || 'video' in msg));
+    if (!isMediaMessage) {
+      try {
+        await ctx.editMessageText(text, extra);
+        return;
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        if (errMsg.toLowerCase().includes('message is not modified')) {
+          return;
+        }
+      }
+    }
+  }
+  await ctx.reply(text, extra);
+}
 
 function getEnvConfig() {
   const token = String(process.env.TELEGRAM_BOT_TOKEN || '').trim();
@@ -257,13 +298,7 @@ async function requireLinkedAccount(
     'Войдите или зарегистрируйтесь на сайте в один клик по одноразовой ссылке, либо введите код подтверждения из личного кабинета (/my-listings).',
   ].join('\n');
 
-  if (ctx.callbackQuery) {
-    await ctx.editMessageText(text, {parse_mode: 'HTML', reply_markup: kb}).catch(async () => {
-      await ctx.reply(text, {parse_mode: 'HTML', reply_markup: kb});
-    });
-  } else {
-    await ctx.reply(text, {parse_mode: 'HTML', reply_markup: kb});
-  }
+  await safeEditOrReply(ctx, text, {parse_mode: 'HTML', reply_markup: kb});
   return null;
 }
 
@@ -290,13 +325,7 @@ async function sendMainMenu(ctx: Context, chatId: string, greetingPrefix?: strin
     accountLine,
   ].join('\n');
 
-  if (ctx.callbackQuery) {
-    await ctx.editMessageText(text, {parse_mode: 'HTML', reply_markup: kb}).catch(async () => {
-      await ctx.reply(text, {parse_mode: 'HTML', reply_markup: kb});
-    });
-  } else {
-    await ctx.reply(text, {parse_mode: 'HTML', reply_markup: kb});
-  }
+  await safeEditOrReply(ctx, text, {parse_mode: 'HTML', reply_markup: kb});
 }
 
 async function showAuthMenu(ctx: Context, chatId: string): Promise<void> {
@@ -317,9 +346,7 @@ async function showAuthMenu(ctx: Context, chatId: string): Promise<void> {
       `🆔 UID: <code>${escapeHtml(link.uid)}</code>`,
     ].join('\n');
 
-    await ctx.editMessageText(text, {parse_mode: 'HTML', reply_markup: kb}).catch(async () => {
-      await ctx.reply(text, {parse_mode: 'HTML', reply_markup: kb});
-    });
+    await safeEditOrReply(ctx, text, {parse_mode: 'HTML', reply_markup: kb});
     return;
   }
 
@@ -347,15 +374,23 @@ async function showAuthMenu(ctx: Context, chatId: string): Promise<void> {
     '2. Или сгенерируйте 6-значный код в личном кабинете на сайте (/my-listings) и нажмите <b>«Ввести код подтверждения»</b>.',
   ].join('\n');
 
-  await ctx.editMessageText(text, {parse_mode: 'HTML', reply_markup: kb}).catch(async () => {
-    await ctx.reply(text, {parse_mode: 'HTML', reply_markup: kb});
-  });
+  await safeEditOrReply(ctx, text, {parse_mode: 'HTML', reply_markup: kb});
 }
 
 async function showCategoryMenu(ctx: Context): Promise<void> {
+  const allProducts = await listActiveCatalogProducts(200).catch((): FirestoreProduct[] => []);
+  const counts = new Map<string, number>();
+  for (const p of allProducts) {
+    counts.set(p.categoryId, (counts.get(p.categoryId) || 0) + 1);
+  }
+
   const kb = new InlineKeyboard();
+  kb.text(`🛍 Все активные товары (${allProducts.length})`, 'cat:all:0').row();
+
   DEFAULT_CATEGORIES.forEach((cat, idx) => {
-    kb.text(cat.name, `cat:list:${cat.id}:0`);
+    const cnt = counts.get(cat.id) || 0;
+    const label = cnt > 0 ? `${cat.name} (${cnt})` : cat.name;
+    kb.text(label, `cat:list:${cat.id}:0`);
     if (idx % 2 === 1) {
       kb.row();
     }
@@ -365,18 +400,13 @@ async function showCategoryMenu(ctx: Context): Promise<void> {
   }
   kb.text('🏠 Главное меню', 'menu:home');
 
-  const text = '🛍 <b>Каталог MyBazar</b>\n\nВыберите категорию товаров:';
-  if (ctx.callbackQuery) {
-    await ctx.editMessageText(text, {parse_mode: 'HTML', reply_markup: kb}).catch(async () => {
-      await ctx.reply(text, {parse_mode: 'HTML', reply_markup: kb});
-    });
-  } else {
-    await ctx.reply(text, {parse_mode: 'HTML', reply_markup: kb});
-  }
+  const text = `🛍 <b>Каталог MyBazar</b>\n\nАктивных товаров на витрине: <b>${allProducts.length}</b>\nВыберите категорию:`;
+  await safeEditOrReply(ctx, text, {parse_mode: 'HTML', reply_markup: kb});
 }
 
 async function showProductList(
   ctx: Context,
+  chatId: string,
   params: {
     title: string;
     products: FirestoreProduct[];
@@ -390,18 +420,13 @@ async function showProductList(
   const totalPages = Math.max(1, Math.ceil(products.length / PAGE_SIZE));
   const safePage = Math.min(Math.max(0, page), totalPages - 1);
   const slice = products.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+  lastBackByChat.set(chatId, `${pagePrefix}:${safePage}`);
 
   const kb = new InlineKeyboard();
   if (slice.length === 0) {
     kb.text(backLabel, backCallback).text('🏠 Главное меню', 'menu:home');
     const emptyText = `${title}\n\n😔 По вашему запросу активных товаров не найдено.`;
-    if (ctx.callbackQuery) {
-      await ctx.editMessageText(emptyText, {parse_mode: 'HTML', reply_markup: kb}).catch(async () => {
-        await ctx.reply(emptyText, {parse_mode: 'HTML', reply_markup: kb});
-      });
-    } else {
-      await ctx.reply(emptyText, {parse_mode: 'HTML', reply_markup: kb});
-    }
+    await safeEditOrReply(ctx, emptyText, {parse_mode: 'HTML', reply_markup: kb});
     return;
   }
 
@@ -412,7 +437,7 @@ async function showProductList(
       `${num}. <b>${escapeHtml(p.title)}</b> — <b>${formatUzs(p.price)}</b>\n` +
         `   📂 ${escapeHtml(p.categoryName)} • 👤 ${escapeHtml(p.sellerName)}`,
     );
-    kb.text(`${num}. ${p.title.slice(0, 26)}`, `prod:${p.id}:${backCallback}`).row();
+    kb.text(`${num}. ${p.title.slice(0, 26)}`, encodeCallbackId('pr', p.id)).row();
   });
 
   if (totalPages > 1) {
@@ -427,27 +452,20 @@ async function showProductList(
   }
 
   kb.text(backLabel, backCallback).text('🏠 Главное меню', 'menu:home');
-  const text = lines.join('\n');
-
-  if (ctx.callbackQuery) {
-    await ctx.editMessageText(text, {parse_mode: 'HTML', reply_markup: kb}).catch(async () => {
-      await ctx.reply(text, {parse_mode: 'HTML', reply_markup: kb});
-    });
-  } else {
-    await ctx.reply(text, {parse_mode: 'HTML', reply_markup: kb});
-  }
+  await safeEditOrReply(ctx, lines.join('\n'), {parse_mode: 'HTML', reply_markup: kb});
 }
 
 async function showProductCard(
   ctx: Context,
   chatId: string,
   productId: string,
-  backCallback: string,
+  backCallback?: string,
 ): Promise<void> {
+  const resolvedBack = backCallback || lastBackByChat.get(chatId) || 'cat:menu';
   const product = await getProductById(productId);
   if (!product || !isProductAvailableForSale(product)) {
     const kb = new InlineKeyboard()
-      .text('◀️ Назад', backCallback)
+      .text('◀️ Назад', resolvedBack)
       .text('🏠 Главное меню', 'menu:home');
     await ctx.reply(
       '⚠️ К сожалению, этот товар уже продан, снят с публикации или временно недоступен.',
@@ -481,10 +499,10 @@ async function showProductCard(
   const kb = new InlineKeyboard();
   addUrlButton(kb, '🌐 Открыть на сайте', `/product/${product.id}`);
   kb.row()
-    .text('🛒 В корзину', `cart:add:${product.id}:${backCallback}`)
-    .text(isFav ? '💔 Из избранного' : '❤️ В избранное', `fav:toggle:${product.id}:${backCallback}`)
+    .text('🛒 В корзину', encodeCallbackId('ca', product.id))
+    .text(isFav ? '💔 Из избранного' : '❤️ В избранное', encodeCallbackId('ft', product.id))
     .row()
-    .text('◀️ Назад', backCallback)
+    .text('◀️ Назад', resolvedBack)
     .text('🏠 Главное меню', 'menu:home');
 
   const photo = await resolveTelegramPhotoInput(product);
@@ -513,11 +531,12 @@ async function showMyListings(ctx: Context, chatId: string, page = 0): Promise<v
 
   if (listings.length === 0) {
     addUrlButton(kb, '➕ Подать объявление на сайте', '/sell');
+    kb.row();
+    addUrlButton(kb, '🔄 Синхронизировать с /my-listings', '/my-listings');
     kb.row().text('🏠 Главное меню', 'menu:home');
-    const text = '📦 <b>Мои объявления</b>\n\nУ вас пока нет объявлений на MyBazar.';
-    await ctx.editMessageText(text, {parse_mode: 'HTML', reply_markup: kb}).catch(async () => {
-      await ctx.reply(text, {parse_mode: 'HTML', reply_markup: kb});
-    });
+    const text =
+      '📦 <b>Мои объявления</b>\n\nУ вас пока нет объявлений в MyBazar (или откройте раздел «Мои объявления» на сайте для синхронизации статусов модерации).';
+    await safeEditOrReply(ctx, text, {parse_mode: 'HTML', reply_markup: kb});
     return;
   }
 
@@ -537,7 +556,7 @@ async function showMyListings(ctx: Context, chatId: string, page = 0): Promise<v
       `${num}. <b>${escapeHtml(item.title)}</b> — ${formatUzs(item.price)}\n` +
         `   ${st.icon} ${st.label}${reasonLine}`,
     );
-    kb.text(`${st.icon} ${item.title.slice(0, 26)}`, `mylisting:view:${item.id}`).row();
+    kb.text(`${st.icon} ${item.title.slice(0, 26)}`, encodeCallbackId('ml', item.id)).row();
   });
 
   if (totalPages > 1) {
@@ -550,10 +569,7 @@ async function showMyListings(ctx: Context, chatId: string, page = 0): Promise<v
   addUrlButton(kb, '✏️ Управлять на сайте', '/my-listings');
   kb.row().text('🏠 Главное меню', 'menu:home');
 
-  const text = lines.join('\n');
-  await ctx.editMessageText(text, {parse_mode: 'HTML', reply_markup: kb}).catch(async () => {
-    await ctx.reply(text, {parse_mode: 'HTML', reply_markup: kb});
-  });
+  await safeEditOrReply(ctx, lines.join('\n'), {parse_mode: 'HTML', reply_markup: kb});
 }
 
 async function showMyListingDetail(
@@ -564,16 +580,13 @@ async function showMyListingDetail(
   const link = await requireLinkedAccount(ctx, chatId);
   if (!link) return;
 
-  const product = await getProductById(productId);
+  const listings = await listSellerProducts(link.uid).catch((): FirestoreProduct[] => []);
+  const product = listings.find((p) => p.id === productId) || (await getProductById(productId));
   if (!product || product.sellerUid !== link.uid) {
     const kb = new InlineKeyboard()
       .text('◀️ Назад к объявлениям', 'mylist:0')
       .text('🏠 Главное меню', 'menu:home');
-    await ctx.editMessageText('❌ Объявление не найдено или было удалено.', {reply_markup: kb}).catch(
-      async () => {
-        await ctx.reply('❌ Объявление не найдено или было удалено.', {reply_markup: kb});
-      },
-    );
+    await safeEditOrReply(ctx, '❌ Объявление не найдено или было удалено.', {reply_markup: kb});
     return;
   }
 
@@ -601,10 +614,7 @@ async function showMyListingDetail(
   }
   kb.row().text('◀️ Назад', 'mylist:0').text('🏠 Главное меню', 'menu:home');
 
-  const text = lines.join('\n');
-  await ctx.editMessageText(text, {parse_mode: 'HTML', reply_markup: kb}).catch(async () => {
-    await ctx.reply(text, {parse_mode: 'HTML', reply_markup: kb});
-  });
+  await safeEditOrReply(ctx, lines.join('\n'), {parse_mode: 'HTML', reply_markup: kb});
 }
 
 async function showFavorites(ctx: Context, chatId: string, page = 0): Promise<void> {
@@ -615,18 +625,20 @@ async function showFavorites(ctx: Context, chatId: string, page = 0): Promise<vo
   const kb = new InlineKeyboard();
 
   if (favIds.length === 0) {
-    kb.text('🛍 Перейти в каталог', 'cat:menu').row().text('🏠 Главное меню', 'menu:home');
+    kb.text('🛍 Перейти в каталог', 'cat:menu').row();
+    addUrlButton(kb, '🌐 Избранное на сайте', '/favorites');
+    kb.row().text('🏠 Главное меню', 'menu:home');
     const emptyText = '❤️ <b>Избранное</b>\n\nУ вас пока нет сохранённых товаров.';
-    await ctx.editMessageText(emptyText, {parse_mode: 'HTML', reply_markup: kb}).catch(async () => {
-      await ctx.reply(emptyText, {parse_mode: 'HTML', reply_markup: kb});
-    });
+    await safeEditOrReply(ctx, emptyText, {parse_mode: 'HTML', reply_markup: kb});
     return;
   }
 
   const totalPages = Math.max(1, Math.ceil(favIds.length / PAGE_SIZE));
   const safePage = Math.min(Math.max(0, page), totalPages - 1);
+  lastBackByChat.set(chatId, `fav:list:${safePage}`);
+  lastFavPageByChat.set(chatId, safePage);
   const sliceIds = favIds.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
-  const loaded = await Promise.all(sliceIds.map((id) => getProductById(id)));
+  const loaded = await Promise.all(sliceIds.map((id) => getProductById(id).catch(() => null)));
 
   const lines = [`❤️ <b>Избранное (${favIds.length})</b>`, ''];
   sliceIds.forEach((pid, idx) => {
@@ -634,12 +646,12 @@ async function showFavorites(ctx: Context, chatId: string, page = 0): Promise<vo
     const p = loaded[idx];
     if (!p || !isProductAvailableForSale(p)) {
       lines.push(`${num}. ❌ <i>Товар продан или недоступен</i>`);
-      kb.text(`🗑 Убрать #${num}`, `fav:del:${pid}:${safePage}`).row();
+      kb.text(`🗑 Убрать #${num}`, encodeCallbackId('fd', pid)).row();
     } else {
       lines.push(`${num}. <b>${escapeHtml(p.title)}</b> — <b>${formatUzs(p.price)}</b>`);
-      kb.text(`🔍 ${p.title.slice(0, 20)}`, `prod:${p.id}:fav:list:${safePage}`)
-        .text('🛒 В корзину', `cart:add:${p.id}:fav:list:${safePage}`)
-        .text('💔', `fav:del:${p.id}:${safePage}`)
+      kb.text(`🔍 ${p.title.slice(0, 20)}`, encodeCallbackId('pr', p.id))
+        .text('🛒 В корзину', encodeCallbackId('ca', p.id))
+        .text('💔', encodeCallbackId('fd', p.id))
         .row();
     }
   });
@@ -654,29 +666,27 @@ async function showFavorites(ctx: Context, chatId: string, page = 0): Promise<vo
   addUrlButton(kb, '🌐 Избранное на сайте', '/favorites');
   kb.row().text('🏠 Главное меню', 'menu:home');
 
-  const text = lines.join('\n');
-  await ctx.editMessageText(text, {parse_mode: 'HTML', reply_markup: kb}).catch(async () => {
-    await ctx.reply(text, {parse_mode: 'HTML', reply_markup: kb});
-  });
+  await safeEditOrReply(ctx, lines.join('\n'), {parse_mode: 'HTML', reply_markup: kb});
 }
 
 async function showCart(ctx: Context, chatId: string): Promise<void> {
   const link = await requireLinkedAccount(ctx, chatId);
   if (!link) return;
 
+  lastBackByChat.set(chatId, 'cart:view');
   const entries = await getUserCart(link.uid);
   const kb = new InlineKeyboard();
 
   if (entries.length === 0) {
-    kb.text('🛍 Перейти в каталог', 'cat:menu').row().text('🏠 Главное меню', 'menu:home');
+    kb.text('🛍 Перейти в каталог', 'cat:menu').row();
+    addUrlButton(kb, '🌐 Корзина на сайте', '/cart');
+    kb.row().text('🏠 Главное меню', 'menu:home');
     const emptyText = '🛒 <b>Ваша корзина пуста</b>\n\nДобавляйте товары на сайте или прямо здесь в каталоге!';
-    await ctx.editMessageText(emptyText, {parse_mode: 'HTML', reply_markup: kb}).catch(async () => {
-      await ctx.reply(emptyText, {parse_mode: 'HTML', reply_markup: kb});
-    });
+    await safeEditOrReply(ctx, emptyText, {parse_mode: 'HTML', reply_markup: kb});
     return;
   }
 
-  const products = await Promise.all(entries.map((e) => getProductById(e.productId)));
+  const products = await Promise.all(entries.map((e) => getProductById(e.productId).catch(() => null)));
   let subtotal = 0;
   let availableCount = 0;
   const lines = ['🛒 <b>Ваша корзина</b>', ''];
@@ -686,7 +696,7 @@ async function showCart(ctx: Context, chatId: string): Promise<void> {
     const p = products[idx];
     if (!p || !isProductAvailableForSale(p)) {
       lines.push(`${num}. ⚠️ <i>${escapeHtml(p?.title || entry.productId)} — продан или недоступен</i>`);
-      kb.text(`🗑 Удалить #${num}`, `cart:rm:${entry.productId}`).row();
+      kb.text(`🗑 Удалить #${num}`, encodeCallbackId('crrm', entry.productId)).row();
     } else {
       const qty = Math.min(entry.quantity, p.stock);
       const lineTotal = Math.round(p.price * qty);
@@ -696,10 +706,10 @@ async function showCart(ctx: Context, chatId: string): Promise<void> {
         `${num}. <b>${escapeHtml(p.title)}</b>\n` +
           `   ${formatUzs(p.price)} × ${qty} = <b>${formatUzs(lineTotal)}</b>`,
       );
-      kb.text(`➖`, `cart:dec:${p.id}`)
-        .text(`${qty} шт.`, `prod:${p.id}:cart:view`)
-        .text(`➕`, `cart:inc:${p.id}`)
-        .text(`🗑`, `cart:rm:${p.id}`)
+      kb.text(`➖`, encodeCallbackId('crdec', p.id))
+        .text(`${qty} шт.`, encodeCallbackId('pr', p.id))
+        .text(`➕`, encodeCallbackId('crinc', p.id))
+        .text(`🗑`, encodeCallbackId('crrm', p.id))
         .row();
     }
   });
@@ -724,10 +734,7 @@ async function showCart(ctx: Context, chatId: string): Promise<void> {
     .text('◀️ Назад в каталог', 'cat:menu')
     .text('🏠 Главное меню', 'menu:home');
 
-  const text = lines.join('\n');
-  await ctx.editMessageText(text, {parse_mode: 'HTML', reply_markup: kb}).catch(async () => {
-    await ctx.reply(text, {parse_mode: 'HTML', reply_markup: kb});
-  });
+  await safeEditOrReply(ctx, lines.join('\n'), {parse_mode: 'HTML', reply_markup: kb});
 }
 
 // --- Push Notification Formatters & Senders ---
@@ -790,7 +797,10 @@ export class MyBazarTelegramService {
     if (publicUrl && webhookSecret) {
       const target = `${publicUrl}/telegram/webhook`;
       await this.bot.api
-        .setWebhook(target, {secret_token: webhookSecret})
+        .setWebhook(target, {
+          secret_token: webhookSecret,
+          allowed_updates: ['message', 'edited_message', 'callback_query'],
+        })
         .then(() => console.log(`Telegram webhook set: ${target}`))
         .catch((err) => console.error('Failed to set Telegram webhook:', sanitizeLogText(err)));
     }
@@ -865,314 +875,432 @@ export class MyBazarTelegramService {
       const data = ctx.callbackQuery.data;
       await ctx.answerCallbackQuery().catch(() => {});
 
-      if (data === 'noop') return;
+      try {
+        if (data === 'noop') return;
 
-      if (data === 'menu:home') {
-        await sendMainMenu(ctx, chatId);
-        return;
-      }
+        if (data === 'menu:home') {
+          await sendMainMenu(ctx, chatId);
+          return;
+        }
 
-      if (data === 'auth:menu') {
-        await showAuthMenu(ctx, chatId);
-        return;
-      }
+        if (data === 'auth:menu') {
+          await showAuthMenu(ctx, chatId);
+          return;
+        }
 
-      if (data === 'auth:enter_code') {
-        setChatState(chatId, {step: 'awaiting_link_code'});
-        const kb = new InlineKeyboard()
-          .text('◀️ Назад', 'auth:menu')
-          .text('🏠 Главное меню', 'menu:home');
-        await ctx.editMessageText(
-          '🔑 <b>Введите 6-значный код подтверждения</b>\n\nОтправьте в этот чат код, сгенерированный на сайте в разделе <b>Мои объявления</b> (/my-listings).',
-          {parse_mode: 'HTML', reply_markup: kb},
-        );
-        return;
-      }
+        if (data === 'auth:enter_code') {
+          setChatState(chatId, {step: 'awaiting_link_code'});
+          const kb = new InlineKeyboard()
+            .text('◀️ Назад', 'auth:menu')
+            .text('🏠 Главное меню', 'menu:home');
+          await safeEditOrReply(
+            ctx,
+            '🔑 <b>Введите 6-значный код подтверждения</b>\n\nОтправьте в этот чат код, сгенерированный на сайте в разделе <b>Мои объявления</b> (/my-listings).',
+            {parse_mode: 'HTML', reply_markup: kb},
+          );
+          return;
+        }
 
-      if (data === 'auth:unlink') {
-        await removeTelegramLinkByChatId(chatId);
-        await sendMainMenu(ctx, chatId, '🔓 <b>Аккаунт отвязан.</b>');
-        return;
-      }
+        if (data === 'auth:unlink') {
+          await removeTelegramLinkByChatId(chatId);
+          await sendMainMenu(ctx, chatId, '🔓 <b>Аккаунт отвязан.</b>');
+          return;
+        }
 
-      if (data === 'cat:menu') {
-        clearChatState(chatId);
-        await showCategoryMenu(ctx);
-        return;
-      }
+        if (data === 'cat:menu') {
+          clearChatState(chatId);
+          await showCategoryMenu(ctx);
+          return;
+        }
 
-      if (data.startsWith('cat:list:')) {
-        const parts = data.split(':');
-        const categoryId = parts[2] || 'other';
-        const page = Number(parts[3] || 0);
-        const catMeta = DEFAULT_CATEGORIES.find((c) => c.id === categoryId);
-        const allProducts = await listActiveCatalogProducts(200);
-        const filtered = allProducts.filter((p) => p.categoryId === categoryId);
-        await showProductList(ctx, {
-          title: `📂 <b>Категория: ${escapeHtml(catMeta?.name || categoryId)}</b> (${filtered.length})`,
-          products: filtered,
-          page,
-          pagePrefix: `cat:list:${categoryId}`,
-          backCallback: 'cat:menu',
-          backLabel: '◀️ Категории',
-        });
-        return;
-      }
+        if (data.startsWith('cat:all:')) {
+          const page = Number(data.slice('cat:all:'.length) || 0);
+          const allProducts = await listActiveCatalogProducts(200);
+          await showProductList(ctx, chatId, {
+            title: `🛍 <b>Все активные товары</b> (${allProducts.length})`,
+            products: allProducts,
+            page,
+            pagePrefix: 'cat:all',
+            backCallback: 'cat:menu',
+            backLabel: '◀️ Категории',
+          });
+          return;
+        }
 
-      if (data === 'search:prompt') {
-        setChatState(chatId, {step: 'awaiting_search_query'});
-        const kb = new InlineKeyboard().text('🏠 Главное меню', 'menu:home');
-        await ctx.editMessageText(
-          '🔍 <b>Поиск товаров</b>\n\nНапишите ключевое слово (название или описание товара), и я сразу найду подходящие предложения.',
-          {parse_mode: 'HTML', reply_markup: kb},
-        );
-        return;
-      }
+        if (data.startsWith('cat:list:')) {
+          const parts = data.split(':');
+          const categoryId = parts[2] || 'other';
+          const page = Number(parts[3] || 0);
+          const catMeta = DEFAULT_CATEGORIES.find((c) => c.id === categoryId);
+          const allProducts = await listActiveCatalogProducts(200);
+          const filtered = allProducts.filter((p) => p.categoryId === categoryId);
+          await showProductList(ctx, chatId, {
+            title: `📂 <b>Категория: ${escapeHtml(catMeta?.name || categoryId)}</b> (${filtered.length})`,
+            products: filtered,
+            page,
+            pagePrefix: `cat:list:${categoryId}`,
+            backCallback: 'cat:menu',
+            backLabel: '◀️ Категории',
+          });
+          return;
+        }
 
-      if (data.startsWith('prod:')) {
-        const firstSep = data.indexOf(':');
-        const secondSep = data.indexOf(':', firstSep + 1);
-        const productId = secondSep > 0 ? data.slice(firstSep + 1, secondSep) : data.slice(5);
-        const backCallback = secondSep > 0 ? data.slice(secondSep + 1) : 'cat:menu';
-        await showProductCard(ctx, chatId, productId, backCallback);
-        return;
-      }
+        if (data === 'search:prompt') {
+          setChatState(chatId, {step: 'awaiting_search_query'});
+          const kb = new InlineKeyboard().text('🏠 Главное меню', 'menu:home');
+          await safeEditOrReply(
+            ctx,
+            '🔍 <b>Поиск товаров</b>\n\nНапишите ключевое слово (название, описание или категорию товара), и я сразу найду подходящие предложения.',
+            {parse_mode: 'HTML', reply_markup: kb},
+          );
+          return;
+        }
 
-      if (data.startsWith('mylist:')) {
-        const page = Number(data.split(':')[1] || 0);
-        await showMyListings(ctx, chatId, page);
-        return;
-      }
+        if (data.startsWith('search:page:')) {
+          const page = Number(data.slice('search:page:'.length) || 0);
+          const queryText = lastSearchQueryByChat.get(chatId) || '';
+          if (!queryText) {
+            await showCategoryMenu(ctx);
+            return;
+          }
+          const qLower = queryText.toLowerCase();
+          const allProducts = await listActiveCatalogProducts(200);
+          const matches = allProducts.filter(
+            (p) =>
+              p.title.toLowerCase().includes(qLower) ||
+              p.description.toLowerCase().includes(qLower) ||
+              p.categoryName.toLowerCase().includes(qLower),
+          );
+          await showProductList(ctx, chatId, {
+            title: `🔍 <b>Результаты поиска: «${escapeHtml(queryText)}»</b> (${matches.length})`,
+            products: matches,
+            page,
+            pagePrefix: 'search:page',
+            backCallback: 'cat:menu',
+            backLabel: '🛍 Каталог',
+          });
+          return;
+        }
 
-      if (data.startsWith('mylisting:view:')) {
-        const productId = data.slice('mylisting:view:'.length);
-        await showMyListingDetail(ctx, chatId, productId);
-        return;
-      }
+        if (data.startsWith('pr:') || data.startsWith('prod:')) {
+          let productId = '';
+          let backCallback: string | undefined;
+          if (data.startsWith('pr:')) {
+            productId = decodeCallbackId('pr', data.slice(3));
+          } else {
+            const firstSep = data.indexOf(':');
+            const secondSep = data.indexOf(':', firstSep + 1);
+            productId = secondSep > 0 ? data.slice(firstSep + 1, secondSep) : data.slice(5);
+            backCallback = secondSep > 0 ? data.slice(secondSep + 1) : undefined;
+          }
+          await showProductCard(ctx, chatId, productId, backCallback);
+          return;
+        }
 
-      if (data.startsWith('fav:list:')) {
-        const page = Number(data.split(':')[2] || 0);
-        await showFavorites(ctx, chatId, page);
-        return;
-      }
+        if (data.startsWith('mylist:')) {
+          const page = Number(data.split(':')[1] || 0);
+          await showMyListings(ctx, chatId, page);
+          return;
+        }
 
-      if (data.startsWith('fav:toggle:')) {
-        const link = await requireLinkedAccount(ctx, chatId);
-        if (!link) return;
-        const rest = data.slice('fav:toggle:'.length);
-        const sep = rest.indexOf(':');
-        const productId = sep > 0 ? rest.slice(0, sep) : rest;
-        const backTarget = sep > 0 ? rest.slice(sep + 1) : 'cat:menu';
-        try {
+        if (data.startsWith('ml:') || data.startsWith('mylisting:view:')) {
+          const productId = data.startsWith('ml:')
+            ? decodeCallbackId('ml', data.slice(3))
+            : data.slice('mylisting:view:'.length);
+          await showMyListingDetail(ctx, chatId, productId);
+          return;
+        }
+
+        if (data.startsWith('fav:list:')) {
+          const page = Number(data.split(':')[2] || 0);
+          await showFavorites(ctx, chatId, page);
+          return;
+        }
+
+        if (data.startsWith('ft:') || data.startsWith('fav:toggle:')) {
+          const link = await requireLinkedAccount(ctx, chatId);
+          if (!link) return;
+          let productId = '';
+          let backTarget: string | undefined;
+          if (data.startsWith('ft:')) {
+            productId = decodeCallbackId('ft', data.slice(3));
+          } else {
+            const rest = data.slice('fav:toggle:'.length);
+            const sep = rest.indexOf(':');
+            productId = sep > 0 ? rest.slice(0, sep) : rest;
+            backTarget = sep > 0 ? rest.slice(sep + 1) : undefined;
+          }
           const added = await toggleUserFavorite(link.uid, productId);
           await ctx.reply(added ? '❤️ Товар добавлен в избранное.' : '💔 Товар удалён из избранного.');
           await showProductCard(ctx, chatId, productId, backTarget);
-        } catch {
-          await ctx.reply('⚠️ Для изменения избранного из Telegram добавьте FIREBASE_SERVICE_ACCOUNT_JSON в настройки сервера.');
+          return;
         }
-        return;
-      }
 
-      if (data.startsWith('fav:del:')) {
-        const link = await requireLinkedAccount(ctx, chatId);
-        if (!link) return;
-        const parts = data.split(':');
-        const productId = parts[2];
-        const page = Number(parts[3] || 0);
-        try {
+        if (data.startsWith('fd:') || data.startsWith('fav:del:')) {
+          const link = await requireLinkedAccount(ctx, chatId);
+          if (!link) return;
+          let productId = '';
+          let page = lastFavPageByChat.get(chatId) || 0;
+          if (data.startsWith('fd:')) {
+            productId = decodeCallbackId('fd', data.slice(3));
+          } else {
+            const parts = data.split(':');
+            productId = parts[2] || '';
+            page = Number(parts[3] || 0);
+          }
           if (productId) {
             await toggleUserFavorite(link.uid, productId);
           }
           await showFavorites(ctx, chatId, page);
-        } catch {
-          await ctx.reply('⚠️ Для изменения избранного из Telegram добавьте FIREBASE_SERVICE_ACCOUNT_JSON в настройки сервера.');
-        }
-        return;
-      }
-
-      if (data === 'cart:view') {
-        clearChatState(chatId);
-        await showCart(ctx, chatId);
-        return;
-      }
-
-      if (data.startsWith('cart:add:')) {
-        const link = await requireLinkedAccount(ctx, chatId);
-        if (!link) return;
-        const rest = data.slice('cart:add:'.length);
-        const sep = rest.indexOf(':');
-        const productId = sep > 0 ? rest.slice(0, sep) : rest;
-
-        const product = await getProductById(productId);
-        if (!product || !isProductAvailableForSale(product)) {
-          await ctx.reply('⚠️ Товар уже продан или недоступен для добавления в корзину.');
           return;
         }
 
-        const current = await getUserCart(link.uid);
-        const existing = current.find((i) => i.productId === productId);
-        if (existing) {
-          if (existing.quantity < product.stock) {
-            existing.quantity += 1;
-          }
-        } else {
-          current.push({productId, quantity: 1});
+        if (data === 'cart:view') {
+          clearChatState(chatId);
+          await showCart(ctx, chatId);
+          return;
         }
-        await saveUserCart(link.uid, current);
-        const kb = new InlineKeyboard()
-          .text('🛒 Открыть корзину', 'cart:view')
-          .text('🏠 Главное меню', 'menu:home');
-        await ctx.reply(`✅ Товар «${product.title}» добавлен в корзину.`, {reply_markup: kb});
-        return;
-      }
 
-      if (data.startsWith('cart:inc:') || data.startsWith('cart:dec:') || data.startsWith('cart:rm:')) {
-        const link = await requireLinkedAccount(ctx, chatId);
-        if (!link) return;
-        const [, action, productId] = data.split(':');
-        const current = await getUserCart(link.uid);
-        const item = current.find((i) => i.productId === productId);
-        if (action === 'rm') {
-          await saveUserCart(
-            link.uid,
-            current.filter((i) => i.productId !== productId),
-          );
-        } else if (item && action === 'inc') {
-          const prod = await getProductById(productId);
-          if (prod && item.quantity < prod.stock) {
-            item.quantity += 1;
-            await saveUserCart(link.uid, current);
-          }
-        } else if (item && action === 'dec') {
-          if (item.quantity > 1) {
-            item.quantity -= 1;
-            await saveUserCart(link.uid, current);
+        if (data.startsWith('ca:') || data.startsWith('cart:add:')) {
+          const link = await requireLinkedAccount(ctx, chatId);
+          if (!link) return;
+          let productId = '';
+          if (data.startsWith('ca:')) {
+            productId = decodeCallbackId('ca', data.slice(3));
           } else {
+            const rest = data.slice('cart:add:'.length);
+            const sep = rest.indexOf(':');
+            productId = sep > 0 ? rest.slice(0, sep) : rest;
+          }
+
+          const product = await getProductById(productId);
+          if (!product || !isProductAvailableForSale(product)) {
+            await ctx.reply('⚠️ Товар уже продан или недоступен для добавления в корзину.');
+            return;
+          }
+
+          const current = await getUserCart(link.uid);
+          const existing = current.find((i) => i.productId === productId);
+          if (existing) {
+            if (existing.quantity < product.stock) {
+              existing.quantity += 1;
+            }
+          } else {
+            current.push({productId, quantity: 1});
+          }
+          await saveUserCart(link.uid, current);
+          const kb = new InlineKeyboard()
+            .text('🛒 Открыть корзину', 'cart:view')
+            .text('🏠 Главное меню', 'menu:home');
+          await ctx.reply(`✅ Товар «${product.title}» добавлен в корзину.`, {reply_markup: kb});
+          return;
+        }
+
+        if (
+          data.startsWith('crinc:') ||
+          data.startsWith('crdec:') ||
+          data.startsWith('crrm:') ||
+          data.startsWith('cart:inc:') ||
+          data.startsWith('cart:dec:') ||
+          data.startsWith('cart:rm:')
+        ) {
+          const link = await requireLinkedAccount(ctx, chatId);
+          if (!link) return;
+
+          let action: 'inc' | 'dec' | 'rm' = 'rm';
+          let productId = '';
+          if (data.startsWith('crinc:')) {
+            action = 'inc';
+            productId = decodeCallbackId('crinc', data.slice('crinc:'.length));
+          } else if (data.startsWith('crdec:')) {
+            action = 'dec';
+            productId = decodeCallbackId('crdec', data.slice('crdec:'.length));
+          } else if (data.startsWith('crrm:')) {
+            action = 'rm';
+            productId = decodeCallbackId('crrm', data.slice('crrm:'.length));
+          } else {
+            const parts = data.split(':');
+            action = (parts[1] as 'inc' | 'dec' | 'rm') || 'rm';
+            productId = parts[2] || '';
+          }
+
+          const current = await getUserCart(link.uid);
+          const item = current.find((i) => i.productId === productId);
+          if (action === 'rm') {
             await saveUserCart(
               link.uid,
               current.filter((i) => i.productId !== productId),
             );
+          } else if (item && action === 'inc') {
+            const prod = await getProductById(productId);
+            if (prod && item.quantity < prod.stock) {
+              item.quantity += 1;
+              await saveUserCart(link.uid, current);
+            }
+          } else if (item && action === 'dec') {
+            if (item.quantity > 1) {
+              item.quantity -= 1;
+              await saveUserCart(link.uid, current);
+            } else {
+              await saveUserCart(
+                link.uid,
+                current.filter((i) => i.productId !== productId),
+              );
+            }
           }
-        }
-        await showCart(ctx, chatId);
-        return;
-      }
-
-      if (data === 'cart:clear') {
-        const link = await requireLinkedAccount(ctx, chatId);
-        if (!link) return;
-        await saveUserCart(link.uid, []);
-        await showCart(ctx, chatId);
-        return;
-      }
-
-      if (data === 'checkout:start') {
-        const link = await requireLinkedAccount(ctx, chatId);
-        if (!link) return;
-        setChatState(chatId, {step: 'checkout_name'});
-        const kb = new InlineKeyboard();
-        if (link.displayName) {
-          kb.text(`Использовать: ${link.displayName}`, `checkout:name_use`).row();
-        }
-        kb.text('◀️ Назад в корзину', 'cart:view').text('🏠 Главное меню', 'menu:home');
-        await ctx.editMessageText(
-          '⚡ <b>Быстрый заказ (шаг 1/5)</b>\n\nВведите ваше <b>имя и фамилию</b>:',
-          {parse_mode: 'HTML', reply_markup: kb},
-        );
-        return;
-      }
-
-      if (data === 'checkout:name_use') {
-        const link = await requireLinkedAccount(ctx, chatId);
-        if (!link) return;
-        const name = link.displayName || 'Покупатель';
-        setChatState(chatId, {step: 'checkout_phone', fullName: name});
-        const kb = new InlineKeyboard()
-          .text('◀️ Назад в корзину', 'cart:view')
-          .text('🏠 Главное меню', 'menu:home');
-        await ctx.editMessageText(
-          `⚡ <b>Быстрый заказ (шаг 2/5)</b>\n\nПолучатель: <b>${escapeHtml(name)}</b>\nВведите ваш <b>номер телефона</b> (например, +998901234567):`,
-          {parse_mode: 'HTML', reply_markup: kb},
-        );
-        return;
-      }
-
-      if (data.startsWith('checkout:city:')) {
-        const st = getChatState(chatId);
-        if (!st || st.step !== 'checkout_city') return;
-        const city = data.slice('checkout:city:'.length);
-        setChatState(chatId, {
-          step: 'checkout_address',
-          fullName: st.fullName,
-          phone: st.phone,
-          city,
-        });
-        const kb = new InlineKeyboard()
-          .text('◀️ Назад в корзину', 'cart:view')
-          .text('🏠 Главное меню', 'menu:home');
-        await ctx.editMessageText(
-          `⚡ <b>Быстрый заказ (шаг 4/5)</b>\n\nГород: <b>${escapeHtml(city)}</b>\nВведите <b>адрес доставки</b> (улица, дом, ориентир):`,
-          {parse_mode: 'HTML', reply_markup: kb},
-        );
-        return;
-      }
-
-      if (data === 'checkout:pay:cash' || data === 'checkout:pay:card') {
-        const link = await requireLinkedAccount(ctx, chatId);
-        if (!link) return;
-        const st = getChatState(chatId);
-        if (!st || st.step !== 'checkout_payment' || !st.fullName || !st.phone || !st.city || !st.address) {
           await showCart(ctx, chatId);
           return;
         }
-        const paymentMethod = data === 'checkout:pay:card' ? 'card' : 'cash';
-        clearChatState(chatId);
 
-        try {
-          const {order, sellerIdsByProduct} = await createOrderFromTelegramCart({
-            uid: link.uid,
-            fullName: st.fullName,
-            phone: st.phone,
-            city: st.city,
-            address: st.address,
-            paymentMethod,
-          });
+        if (data === 'cart:clear') {
+          const link = await requireLinkedAccount(ctx, chatId);
+          if (!link) return;
+          await saveUserCart(link.uid, []);
+          await showCart(ctx, chatId);
+          return;
+        }
 
-          await this.sendOrderNotifications(order, sellerIdsByProduct);
-
+        if (data === 'checkout:start') {
+          const link = await requireLinkedAccount(ctx, chatId);
+          if (!link) return;
+          const entries = await getUserCart(link.uid);
+          if (entries.length === 0) {
+            await showCart(ctx, chatId);
+            return;
+          }
+          if (!hasServiceAccount()) {
+            const kb = new InlineKeyboard();
+            addUrlButton(kb, '🌐 Оформить заказ на сайте (/checkout)', '/checkout');
+            kb.row().text('◀️ Назад в корзину', 'cart:view').text('🏠 Главное меню', 'menu:home');
+            await safeEditOrReply(
+              ctx,
+              '🛒 <b>Корзина синхронизирована!</b>\n\nДля прямого создания заказа из Telegram требуется настройка ключа Firebase Admin (<code>FIREBASE_SERVICE_ACCOUNT_JSON</code>) на сервере.\n\nНажмите кнопку ниже — ваш заказ уже ждёт оформления на сайте:',
+              {parse_mode: 'HTML', reply_markup: kb},
+            );
+            return;
+          }
+          setChatState(chatId, {step: 'checkout_name'});
           const kb = new InlineKeyboard();
-          addUrlButton(kb, '🌐 Перейти на сайт', '/');
-          kb.row().text('🏠 Главное меню', 'menu:home');
-          await ctx.editMessageText(
-            `✅ <b>Заказ успешно оформлен!</b>\n\n${formatOrderSummaryLines(order).join('\n')}`,
+          if (link.displayName) {
+            kb.text(`Использовать: ${link.displayName}`, `checkout:name_use`).row();
+          }
+          kb.text('◀️ Назад в корзину', 'cart:view').text('🏠 Главное меню', 'menu:home');
+          await safeEditOrReply(
+            ctx,
+            '⚡ <b>Быстрый заказ (шаг 1/5)</b>\n\nВведите ваше <b>имя и фамилию</b>:',
             {parse_mode: 'HTML', reply_markup: kb},
           );
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : '';
-          const friendly = msg.includes(':')
-            ? msg.split(':').slice(1).join(':')
-            : 'Не удалось оформить заказ. Попробуйте оформить на сайте (/checkout).';
-          const kb = new InlineKeyboard()
-            .text('🛒 Вернуться в корзину', 'cart:view')
-            .text('🏠 Главное меню', 'menu:home');
-          await ctx.editMessageText(`⚠️ ${escapeHtml(friendly)}`, {
-            parse_mode: 'HTML',
-            reply_markup: kb,
-          });
+          return;
         }
-        return;
-      }
 
-      if (data.startsWith('chat:reply:')) {
-        const link = await requireLinkedAccount(ctx, chatId);
-        if (!link) return;
-        const targetChatId = data.slice('chat:reply:'.length);
-        setChatState(chatId, {step: 'awaiting_chat_reply', chatId: targetChatId});
+        if (data === 'checkout:name_use') {
+          const link = await requireLinkedAccount(ctx, chatId);
+          if (!link) return;
+          const name = link.displayName || 'Покупатель';
+          setChatState(chatId, {step: 'checkout_phone', fullName: name});
+          const kb = new InlineKeyboard()
+            .text('◀️ Назад в корзину', 'cart:view')
+            .text('🏠 Главное меню', 'menu:home');
+          await safeEditOrReply(
+            ctx,
+            `⚡ <b>Быстрый заказ (шаг 2/5)</b>\n\nПолучатель: <b>${escapeHtml(name)}</b>\nВведите ваш <b>номер телефона</b> (например, +998901234567):`,
+            {parse_mode: 'HTML', reply_markup: kb},
+          );
+          return;
+        }
+
+        if (data.startsWith('checkout:city:')) {
+          const st = getChatState(chatId);
+          if (!st || st.step !== 'checkout_city') return;
+          const city = data.slice('checkout:city:'.length);
+          setChatState(chatId, {
+            step: 'checkout_address',
+            fullName: st.fullName,
+            phone: st.phone,
+            city,
+          });
+          const kb = new InlineKeyboard()
+            .text('◀️ Назад в корзину', 'cart:view')
+            .text('🏠 Главное меню', 'menu:home');
+          await safeEditOrReply(
+            ctx,
+            `⚡ <b>Быстрый заказ (шаг 4/5)</b>\n\nГород: <b>${escapeHtml(city)}</b>\nВведите <b>адрес доставки</b> (улица, дом, ориентир):`,
+            {parse_mode: 'HTML', reply_markup: kb},
+          );
+          return;
+        }
+
+        if (data === 'checkout:pay:cash' || data === 'checkout:pay:card') {
+          const link = await requireLinkedAccount(ctx, chatId);
+          if (!link) return;
+          const st = getChatState(chatId);
+          if (!st || st.step !== 'checkout_payment' || !st.fullName || !st.phone || !st.city || !st.address) {
+            await showCart(ctx, chatId);
+            return;
+          }
+          const paymentMethod = data === 'checkout:pay:card' ? 'card' : 'cash';
+          clearChatState(chatId);
+
+          try {
+            const {order, sellerIdsByProduct} = await createOrderFromTelegramCart({
+              uid: link.uid,
+              fullName: st.fullName,
+              phone: st.phone,
+              city: st.city,
+              address: st.address,
+              paymentMethod,
+            });
+
+            await this.sendOrderNotifications(order, sellerIdsByProduct);
+
+            const kb = new InlineKeyboard();
+            addUrlButton(kb, '🌐 Перейти на сайт', '/');
+            kb.row().text('🏠 Главное меню', 'menu:home');
+            await safeEditOrReply(
+              ctx,
+              `✅ <b>Заказ успешно оформлен!</b>\n\n${formatOrderSummaryLines(order).join('\n')}`,
+              {parse_mode: 'HTML', reply_markup: kb},
+            );
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : '';
+            const friendly = msg.includes(':')
+              ? msg.split(':').slice(1).join(':')
+              : 'Не удалось оформить заказ. Попробуйте оформить на сайте (/checkout).';
+            const kb = new InlineKeyboard();
+            addUrlButton(kb, '🌐 Оформить на сайте (/checkout)', '/checkout');
+            kb.row()
+              .text('🛒 Вернуться в корзину', 'cart:view')
+              .text('🏠 Главное меню', 'menu:home');
+            await safeEditOrReply(ctx, `⚠️ ${escapeHtml(friendly)}`, {
+              parse_mode: 'HTML',
+              reply_markup: kb,
+            });
+          }
+          return;
+        }
+
+        if (data.startsWith('cr:') || data.startsWith('chat:reply:')) {
+          const link = await requireLinkedAccount(ctx, chatId);
+          if (!link) return;
+          const targetChatId = data.startsWith('cr:')
+            ? decodeCallbackId('cr', data.slice(3))
+            : data.slice('chat:reply:'.length);
+          setChatState(chatId, {step: 'awaiting_chat_reply', chatId: targetChatId});
+          const kb = new InlineKeyboard().text('🏠 Главное меню', 'menu:home');
+          await ctx.reply(
+            '💬 <b>Введите текст ответа:</b>\nВаше следующее сообщение будет отправлено собеседнику в чат MyBazar.',
+            {parse_mode: 'HTML', reply_markup: kb},
+          );
+          return;
+        }
+      } catch (err) {
+        console.error('Telegram callback error:', sanitizeLogText(err));
         const kb = new InlineKeyboard().text('🏠 Главное меню', 'menu:home');
-        await ctx.reply(
-          '💬 <b>Введите текст ответа:</b>\nВаше следующее сообщение будет отправлено собеседнику в чат MyBazar.',
-          {parse_mode: 'HTML', reply_markup: kb},
-        );
+        await ctx
+          .reply('⚠️ Произошла временная ошибка при обработке кнопки. Попробуйте ещё раз.', {
+            reply_markup: kb,
+          })
+          .catch(() => {});
       }
     });
 
@@ -1180,171 +1308,180 @@ export class MyBazarTelegramService {
       const chatId = String(ctx.chat.id);
       const text = ctx.message.text.trim();
 
-      if (text.startsWith('/')) {
-        const kb = new InlineKeyboard().text('🏠 Главное меню', 'menu:home');
-        await ctx.reply('Неизвестная команда. Используйте /start или кнопки меню ниже.', {
-          reply_markup: kb,
-        });
-        return;
-      }
+      try {
+        if (text.startsWith('/')) {
+          const kb = new InlineKeyboard().text('🏠 Главное меню', 'menu:home');
+          await ctx.reply('Неизвестная команда. Используйте /start или кнопки меню ниже.', {
+            reply_markup: kb,
+          });
+          return;
+        }
 
-      const st = getChatState(chatId);
-      if (st?.step === 'awaiting_link_code') {
-        const consumed = await consumeWebLinkTokenOrCode(text);
-        if (!consumed) {
+        const st = getChatState(chatId);
+        if (st?.step === 'awaiting_link_code') {
+          const consumed = await consumeWebLinkTokenOrCode(text);
+          if (!consumed) {
+            const kb = new InlineKeyboard()
+              .text('◀️ Назад', 'auth:menu')
+              .text('🏠 Главное меню', 'menu:home');
+            await ctx.reply(
+              '❌ Неверный или просроченный код подтверждения. Сгенерируйте новый код на сайте (/my-listings) и отправьте его сюда.',
+              {reply_markup: kb},
+            );
+            return;
+          }
+          clearChatState(chatId);
+          const profile = await getUserProfile(consumed.uid).catch(() => ({displayName: undefined}));
+          await saveTelegramLink({
+            chatId,
+            uid: consumed.uid,
+            telegramUsername: ctx.from?.username,
+            telegramFirstName: ctx.from?.first_name,
+            displayName: consumed.displayName || profile.displayName || ctx.from?.first_name,
+            linkedAt: new Date().toISOString(),
+          });
+          await sendMainMenu(ctx, chatId, '✅ <b>Аккаунт MyBazar успешно привязан!</b>');
+          return;
+        }
+
+        if (st?.step === 'awaiting_chat_reply') {
+          const link = await requireLinkedAccount(ctx, chatId);
+          if (!link) return;
+          clearChatState(chatId);
+          const sent = await appendChatReplyFromTelegram({
+            chatId: st.chatId,
+            senderUid: link.uid,
+            text,
+          });
+          if (!sent) {
+            await ctx.reply('⚠️ Не удалось отправить сообщение в этот чат.');
+            return;
+          }
+          const kb = new InlineKeyboard();
+          addUrlButton(kb, '🌐 Открыть чат на сайте', `/chat?chatId=${encodeURIComponent(st.chatId)}`);
+          kb.row().text('🏠 Главное меню', 'menu:home');
+          await ctx.reply('✅ Сообщение отправлено собеседнику.', {reply_markup: kb});
+          if (sent.recipientUid && sent.recipientUid !== link.uid) {
+            await this.sendChatNotification({
+              chatId: st.chatId,
+              recipientUid: sent.recipientUid,
+              senderName: sent.senderName,
+              productTitle: sent.productTitle,
+              messageText: text,
+            });
+          }
+          return;
+        }
+
+        if (st?.step === 'checkout_name') {
+          if (text.length < 2 || text.length > 100) {
+            await ctx.reply('⚠️ Укажите корректное имя и фамилию (от 2 до 100 символов).');
+            return;
+          }
+          setChatState(chatId, {step: 'checkout_phone', fullName: text});
           const kb = new InlineKeyboard()
-            .text('◀️ Назад', 'auth:menu')
+            .text('◀️ Назад в корзину', 'cart:view')
             .text('🏠 Главное меню', 'menu:home');
           await ctx.reply(
-            '❌ Неверный или просроченный код подтверждения. Сгенерируйте новый код на сайте (/my-listings) и отправьте его сюда.',
-            {reply_markup: kb},
+            '⚡ <b>Быстрый заказ (шаг 2/5)</b>\n\nВведите ваш <b>номер телефона</b> (например, +998901234567):',
+            {parse_mode: 'HTML', reply_markup: kb},
           );
           return;
         }
-        clearChatState(chatId);
-        const profile = await getUserProfile(consumed.uid).catch(() => ({displayName: undefined}));
-        await saveTelegramLink({
-          chatId,
-          uid: consumed.uid,
-          telegramUsername: ctx.from?.username,
-          telegramFirstName: ctx.from?.first_name,
-          displayName: consumed.displayName || profile.displayName || ctx.from?.first_name,
-          linkedAt: new Date().toISOString(),
-        });
-        await sendMainMenu(ctx, chatId, '✅ <b>Аккаунт MyBazar успешно привязан!</b>');
-        return;
-      }
 
-      if (st?.step === 'awaiting_chat_reply') {
-        const link = await requireLinkedAccount(ctx, chatId);
-        if (!link) return;
-        clearChatState(chatId);
-        const sent = await appendChatReplyFromTelegram({
-          chatId: st.chatId,
-          senderUid: link.uid,
-          text,
-        });
-        if (!sent) {
-          await ctx.reply('⚠️ Не удалось отправить сообщение в этот чат.');
-          return;
-        }
-        const kb = new InlineKeyboard();
-        addUrlButton(kb, '🌐 Открыть чат на сайте', `/chat?chatId=${encodeURIComponent(st.chatId)}`);
-        kb.row().text('🏠 Главное меню', 'menu:home');
-        await ctx.reply('✅ Сообщение отправлено собеседнику.', {reply_markup: kb});
-        if (sent.recipientUid && sent.recipientUid !== link.uid) {
-          await this.sendChatNotification({
-            chatId: st.chatId,
-            recipientUid: sent.recipientUid,
-            senderName: sent.senderName,
-            productTitle: sent.productTitle,
-            messageText: text,
+        if (st?.step === 'checkout_phone') {
+          const digits = text.replace(/\D/g, '');
+          if (digits.length < 7 || digits.length > 18) {
+            await ctx.reply('⚠️ Укажите корректный номер телефона.');
+            return;
+          }
+          setChatState(chatId, {step: 'checkout_city', fullName: st.fullName, phone: text});
+          const kb = new InlineKeyboard();
+          CITIES.forEach((city, idx) => {
+            kb.text(city, `checkout:city:${city}`);
+            if (idx % 2 === 1) kb.row();
           });
-        }
-        return;
-      }
-
-      if (st?.step === 'checkout_name') {
-        if (text.length < 2 || text.length > 100) {
-          await ctx.reply('⚠️ Укажите корректное имя и фамилию (от 2 до 100 символов).');
+          kb.row().text('◀️ Назад в корзину', 'cart:view').text('🏠 Главное меню', 'menu:home');
+          await ctx.reply(
+            '⚡ <b>Быстрый заказ (шаг 3/5)</b>\n\nВыберите <b>город</b> кнопкой ниже или напишите его в чат:',
+            {parse_mode: 'HTML', reply_markup: kb},
+          );
           return;
         }
-        setChatState(chatId, {step: 'checkout_phone', fullName: text});
-        const kb = new InlineKeyboard()
-          .text('◀️ Назад в корзину', 'cart:view')
-          .text('🏠 Главное меню', 'menu:home');
-        await ctx.reply(
-          '⚡ <b>Быстрый заказ (шаг 2/5)</b>\n\nВведите ваш <b>номер телефона</b> (например, +998901234567):',
-          {parse_mode: 'HTML', reply_markup: kb},
+
+        if (st?.step === 'checkout_city') {
+          if (text.length < 2 || text.length > 80) {
+            await ctx.reply('⚠️ Укажите корректное название города.');
+            return;
+          }
+          setChatState(chatId, {
+            step: 'checkout_address',
+            fullName: st.fullName,
+            phone: st.phone,
+            city: text,
+          });
+          const kb = new InlineKeyboard()
+            .text('◀️ Назад в корзину', 'cart:view')
+            .text('🏠 Главное меню', 'menu:home');
+          await ctx.reply(
+            '⚡ <b>Быстрый заказ (шаг 4/5)</b>\n\nВведите <b>адрес доставки</b> (улица, дом, квартира):',
+            {parse_mode: 'HTML', reply_markup: kb},
+          );
+          return;
+        }
+
+        if (st?.step === 'checkout_address') {
+          if (text.length < 4 || text.length > 250) {
+            await ctx.reply('⚠️ Укажите полный адрес доставки (от 4 символов).');
+            return;
+          }
+          setChatState(chatId, {
+            step: 'checkout_payment',
+            fullName: st.fullName,
+            phone: st.phone,
+            city: st.city,
+            address: text,
+          });
+          const kb = new InlineKeyboard()
+            .text('💵 Наличные', 'checkout:pay:cash')
+            .text('💳 Банковская карта', 'checkout:pay:card')
+            .row()
+            .text('◀️ Назад в корзину', 'cart:view')
+            .text('🏠 Главное меню', 'menu:home');
+          await ctx.reply('⚡ <b>Быстрый заказ (шаг 5/5)</b>\n\nВыберите способ оплаты:', {
+            parse_mode: 'HTML',
+            reply_markup: kb,
+          });
+          return;
+        }
+
+        // Default plain-text behavior: keyword search in catalog (title + description + category)
+        clearChatState(chatId);
+        lastSearchQueryByChat.set(chatId, text);
+        const qLower = text.toLowerCase();
+        const allProducts = await listActiveCatalogProducts(200);
+        const matches = allProducts.filter(
+          (p) =>
+            p.title.toLowerCase().includes(qLower) ||
+            p.description.toLowerCase().includes(qLower) ||
+            p.categoryName.toLowerCase().includes(qLower),
         );
-        return;
-      }
 
-      if (st?.step === 'checkout_phone') {
-        const digits = text.replace(/\D/g, '');
-        if (digits.length < 7 || digits.length > 18) {
-          await ctx.reply('⚠️ Укажите корректный номер телефона.');
-          return;
-        }
-        setChatState(chatId, {step: 'checkout_city', fullName: st.fullName, phone: text});
-        const kb = new InlineKeyboard();
-        CITIES.forEach((city, idx) => {
-          kb.text(city, `checkout:city:${city}`);
-          if (idx % 2 === 1) kb.row();
+        await showProductList(ctx, chatId, {
+          title: `🔍 <b>Результаты поиска: «${escapeHtml(text)}»</b> (${matches.length})`,
+          products: matches,
+          page: 0,
+          pagePrefix: 'search:page',
+          backCallback: 'cat:menu',
+          backLabel: '🛍 Каталог',
         });
-        kb.row().text('◀️ Назад в корзину', 'cart:view').text('🏠 Главное меню', 'menu:home');
-        await ctx.reply(
-          '⚡ <b>Быстрый заказ (шаг 3/5)</b>\n\nВыберите <b>город</b> кнопкой ниже или напишите его в чат:',
-          {parse_mode: 'HTML', reply_markup: kb},
-        );
-        return;
+      } catch (err) {
+        console.error('Telegram message error:', sanitizeLogText(err));
+        const kb = new InlineKeyboard().text('🏠 Главное меню', 'menu:home');
+        await ctx
+          .reply('⚠️ Не удалось обработать запрос. Попробуйте ещё раз.', {reply_markup: kb})
+          .catch(() => {});
       }
-
-      if (st?.step === 'checkout_city') {
-        if (text.length < 2 || text.length > 80) {
-          await ctx.reply('⚠️ Укажите корректное название города.');
-          return;
-        }
-        setChatState(chatId, {
-          step: 'checkout_address',
-          fullName: st.fullName,
-          phone: st.phone,
-          city: text,
-        });
-        const kb = new InlineKeyboard()
-          .text('◀️ Назад в корзину', 'cart:view')
-          .text('🏠 Главное меню', 'menu:home');
-        await ctx.reply(
-          '⚡ <b>Быстрый заказ (шаг 4/5)</b>\n\nВведите <b>адрес доставки</b> (улица, дом, квартира):',
-          {parse_mode: 'HTML', reply_markup: kb},
-        );
-        return;
-      }
-
-      if (st?.step === 'checkout_address') {
-        if (text.length < 4 || text.length > 250) {
-          await ctx.reply('⚠️ Укажите полный адрес доставки (от 4 символов).');
-          return;
-        }
-        setChatState(chatId, {
-          step: 'checkout_payment',
-          fullName: st.fullName,
-          phone: st.phone,
-          city: st.city,
-          address: text,
-        });
-        const kb = new InlineKeyboard()
-          .text('💵 Наличные', 'checkout:pay:cash')
-          .text('💳 Банковская карта', 'checkout:pay:card')
-          .row()
-          .text('◀️ Назад в корзину', 'cart:view')
-          .text('🏠 Главное меню', 'menu:home');
-        await ctx.reply('⚡ <b>Быстрый заказ (шаг 5/5)</b>\n\nВыберите способ оплаты:', {
-          parse_mode: 'HTML',
-          reply_markup: kb,
-        });
-        return;
-      }
-
-      // Default plain-text behavior: keyword search in catalog (title + description)
-      clearChatState(chatId);
-      const qLower = text.toLowerCase();
-      const allProducts = await listActiveCatalogProducts(200);
-      const matches = allProducts.filter(
-        (p) =>
-          p.title.toLowerCase().includes(qLower) ||
-          p.description.toLowerCase().includes(qLower) ||
-          p.categoryName.toLowerCase().includes(qLower),
-      );
-
-      await showProductList(ctx, {
-        title: `🔍 <b>Результаты поиска: «${escapeHtml(text)}»</b> (${matches.length})`,
-        products: matches,
-        page: 0,
-        pagePrefix: 'cat:menu',
-        backCallback: 'cat:menu',
-        backLabel: '🛍 Каталог',
-      });
     });
   }
 
@@ -1380,7 +1517,7 @@ export class MyBazarTelegramService {
     const link = await getTelegramLinkByUid(params.recipientUid);
     if (!link) return false;
 
-    const kb = new InlineKeyboard().text('💬 Ответить', `chat:reply:${params.chatId}`);
+    const kb = new InlineKeyboard().text('💬 Ответить', encodeCallbackId('cr', params.chatId));
     addUrlButton(kb, '🌐 Открыть чат', `/chat?chatId=${encodeURIComponent(params.chatId)}`);
     kb.row().text('🏠 Главное меню', 'menu:home');
 
