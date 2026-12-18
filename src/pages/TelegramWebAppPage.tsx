@@ -20,6 +20,8 @@ import type {Product} from '../types/marketplace';
 import {botApiUrl} from '../utils/botApi';
 import {formatUzs, sanitizeImageUrl} from '../utils/format';
 
+const SITE_BASE_URL = 'https://mybazaraistudio.vercel.app';
+
 type AppTab = 'catalog' | 'orders' | 'cart' | 'chats' | 'profile';
 
 interface WebAppTelegramUser {
@@ -423,7 +425,7 @@ export function TelegramWebAppPage() {
                       <span className="text-[#2DD4BF]">{formatUzs(localSubtotal)}</span>
                     </div>
                     <a
-                      href="/checkout"
+                      href={`${SITE_BASE_URL}/checkout`}
                       className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#14B8A6] hover:bg-[#0D9488] text-[#04101E] font-bold text-sm py-3 transition-colors"
                     >
                       <span>Перейти к оформлению</span>
@@ -445,7 +447,7 @@ export function TelegramWebAppPage() {
                   chats.map((ch) => (
                     <a
                       key={ch.id}
-                      href={`/chat?chatId=${encodeURIComponent(ch.id)}`}
+                      href={`${SITE_BASE_URL}/chat?chatId=${encodeURIComponent(ch.id)}`}
                       className="block rounded-2xl border border-teal-500/20 bg-[#0F1F3D] hover:border-teal-400/50 p-4 space-y-1 transition-colors"
                     >
                       <div className="flex items-center justify-between">

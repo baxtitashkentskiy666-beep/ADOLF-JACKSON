@@ -294,15 +294,6 @@ function trackEventKey(key: string): boolean {
   return true;
 }
 
-function buildBotBackendHttpsUrl(relativePath: string): string | null {
-  const {publicUrl} = getEnvConfig();
-  if (!publicUrl || !publicUrl.startsWith('https://')) {
-    return null;
-  }
-  const clean = relativePath.startsWith('/') ? relativePath : `/${relativePath}`;
-  return `${publicUrl}${clean}`;
-}
-
 function listingStatusBadge(p: FirestoreProduct): {icon: string; label: string} {
   if (p.status === 'unpublished') {
     return {icon: '🔴', label: 'Снято с публикации'};
@@ -338,7 +329,7 @@ function buildMainMenuKeyboard(linked: TelegramLinkRecord | null): InlineKeyboar
     .text('💬 Связь с продавцом', 'chats:list:0')
     .text(linked ? '👤 Личный кабинет' : '🔗 Личный кабинет', 'profile:menu');
 
-  const webAppUrl = buildBotBackendHttpsUrl('/tg-app');
+  const webAppUrl = buildPublicHttpsUrl('/tg-app');
   const siteUrl = buildPublicHttpsUrl('/');
   if (webAppUrl || siteUrl) {
     kb.row();
@@ -770,7 +761,7 @@ async function showOrdersList(ctx: Context, chatId: string, page = 0): Promise<v
 
   if (orders.length === 0) {
     kb.text('🛍 Перейти в каталог', 'cat:menu').row();
-    const webAppUrl = buildBotBackendHttpsUrl('/tg-app');
+    const webAppUrl = buildPublicHttpsUrl('/tg-app');
     if (webAppUrl) kb.webApp('📱 Открыть MyBazar App', webAppUrl).row();
     kb.text('👤 Личный кабинет', 'profile:menu').text('🏠 Главное меню', 'menu:home');
     await safeEditOrReply(
@@ -888,7 +879,7 @@ async function showProfileMenu(ctx: Context, chatId: string): Promise<void> {
     .row()
     .text(link ? '🔗 Аккаунт привязан' : '🔗 Привязать аккаунт', 'auth:menu');
 
-  const webAppUrl = buildBotBackendHttpsUrl('/tg-app');
+  const webAppUrl = buildPublicHttpsUrl('/tg-app');
   if (webAppUrl) {
     kb.webApp('📱 MyBazar App', webAppUrl);
   }
